@@ -1,0 +1,425 @@
+---
+title: "ml_1.0"
+author: "Zo Kupelian"
+date: "2026-10-02"
+output: html_document
+---
+
+Variables:
+  Latitude
+  Longitude
+  Latitude*longitude (vector of movement)
+  Precipitation
+  Temperature 
+  Humidity
+  Result (Lyme positive or not)
+  Vegetation
+  Date  
+
+Very quick description of the data:
+
+Latitude, longitude, and date data will be used to calculate a change vector,  which will be used as a predictor for each 5 mile * 5 mile square; it's likely an observed tick may move into a spot if it has a history of moving that  distance and direction previously. This is an interaction and should be treated  like one! The areas that are in the direction and distance of the vectors from  the previously established, collected, and observed ticks will contribute to a  higher "risk score".
+
+Precipitation, temperature, and humidity data will all be treated similarly; the values (low or high) associated with ticks will be a relationship that will be paired with weather prediction for figuring out if a particular point may or may not have ticks show up there. For example, if higher precipitation, temp, and humidity are all associated positively with ticks showing up, areas that are  generally predicted to trend higher in these categories will contribute more to the "risk score".
+
+Vegetation is a constant - it's not really worth updating this daily, it'll  basically just be an additional, constant vector for greater training and  specification. The values of vegetation that are most commonly associated with  observed tick collection will contribute to higher "risk scores" for the squares that have those vegetation values.
+
+Result is a question of making a model for:
+
+Presence of a tick vs. Presence of a positive tick
+
+Initial model will be for JUST PRESENCE OF A TICK first, then see if we can adjust/build out the model for seeing if that tick may be positive or not. 
+
+Analysis Steps
+
+#1. Bootstrap
+
+The current data I have is not powerful/big enough to properly do this (n = 181), so I need to bootstrap to compensate. This won't be necessary in the future when we have data pouring in, so this is a temporary measure to get a simulated_tick_dataset to train the model in the first place.
+
+Once we have the simulated_tick_dataset that's big enough (n = ~1,600 or more) of date, coord, and result data, we can pull in weather data from the API. 
+
+
+#2. Pull weather API
+
+Pulling the weather data in from the bootstrapped data points won't bias the  data towards the weather we observe in the existing data points (skewing towards NE weather), which is nice. All we need to pull in the weather data associated with the "given" points is location coordinates and date, with the intention of pulling the average temp, humidity, precipitation, etc. for the entire day. Technically I could engineer this for the exact time with the right API, but I think that's a little overkill.
+
+This is the webscraping portion of the project, and the priority here is  longevity over speed. The first ~1,600 data points (ticks and simulated ticks) can take as long as necessary to pull all of the weather data through, as long  as we get it eventually, and can train the relationship into the model. This way the weather is associated with any area on any day (in any season!) can be assessed  for high/low risk by matching up with where ticks have previously been observed.
+
+The choice here will be which API and how to pull from it to maximize clean  pulls and efficiency.
+
+
+#3. Clean
+
+At this point, we have all of our variables, and can train a model for where the trends indicate the latitude/longitude will be once the data is clean. There are some limitations here, including staying within the borders of the U.S.,  staying on land, and weighting points with MORE RECENT DATES. This mostly means putting limitations on where the model can predict future ticks being, but also on what data is allowed to be used to train the model. 
+
+This bit might have to go in the bootstrapping section too.
+
+Add season as a column given date! Should be a simple assign() and mutate() and the process and reasoning behind season is in the “train model” section below.
+
+
+#4. Train model
+
+See if there's a significant relationship between any of the variables and the latitude/longitude of the "observed" points. 
+
+Latitude/longitude
+
+Important to note here that the  latitude, longitude, and  latitude-longitude-vector should all be different; one is an indicator of if  movement east or west is more likely to show up, another for north-south, and the vector is the movement of where ticks are observed to show up over time.
+
+Straight up latitude is to detect if more ticks are likely to show up in the east or west. Longitude is to detect if more ticks are likely to show up in the north or south. The vector will be distance and direction calculated by the location of ticks at one point in time vs. another, later point. Each of these  will contribute to calculating the "risk score" of a particular square on the map.
+
+For example:
+A bunch of ticks are seen in the south in May/June across the southern united states, then slowly start showing up further and further north throughout July  and August. The "vector" element will increase the "risk score" in the squares  *north of the "observed ticks" in south*. The "latitude" of the ticks in the South will increase the "risk score" in the squares in the eastern part of the  U.S., and the "longitude" of the ticks in the South will increase the "risk  score" of the south. Important to note here that this indicates the highest risk where ticks have actually been observed, and only the vector will  contribute to the risk score in the area they're predicted to move into.
+
+##Date
+
+Showing individual points of "ticks in the past 30 days" on the map is very easy; mapping the date into the vector of the tick movement is slightly more difficult, but is one of the two ways date is being used. The other one is as a reference point for the weather pull, and will be one of the 3 main pieces of  information used for scraping the weather data being fed into the model.
+
+##Season
+
+I also need to use this as a season variable; what dates of the year are more likely to see ticks than others. I'll bet there's already a protocol for this somewhere, assigning days of the year in order to associate with outcome  prevalence. 1-365 doesn't really work because day 1 and day 365 are very likely to look more similar to each other than day 1 and day 182.
+
+The above will probably be devised into a new column called "season" to each  individual observation, and divide things up by the solstices and equinoxes.  That way it'll be a categorical analysis, and can feed the "risk score" to be  high or low depending on what day the model is being run for.
+
+    *****PRECIP, TEMP, HUMIDITY BELOW SHOULD BE CONTROLLED FOR SEASON*****
+
+NOTE: For all the weather data, I’ll have to choose if I want to pull in each individual day’s weather OR pull the week’s average data and apply that to all the points in that week. Tradeoff of efficiency vs. granularity.
+
+##Precipitation
+
+Called from the weather API, maybe reuse the scrape_weather.R function I made
+over the summer? I’ve done this before, and usually pulling in precipitation on that day in mm, or I could choose to pull in the average precipitation that week. Either way, each tick will have a ‘precipitation’ continuous value, and the values most commonly seen in the points where we see ticks will contribute to the “risk score”.
+
+May have to pull rainfall and snowfall separately.
+
+##Temperature
+
+Very similar to precipitation in a lot of ways, usually pulled in Celsius, but it’s an easy enough conversion. Likely, we’ll see ticks more highly associated with higher temperatures, which will contribute to the score of regions.
+
+##Humidity
+
+Probably very likely to have interaction with precipitation, but it’s worth considering on its own for regions that don’t have high amounts of rain. Similar in process to precipitation and temperature.
+
+##NDVI
+
+The Normalized Difference Vegetation Index came up during the literature review - it should be pulled using coordinate data from another API fairly simply, though how often it is updated might want to see the inclusion of date data as well. The current assumption is that places with higher NDVI are likely to see more ticks, and contribute more positively to a risk score, but it’ll be tested for significance as well.
+
+
+# 5. Calculating Risk Score
+
+RISK_SCORE = 	(Spatial_Component * 0.40) + 
+           		 	(Weather_Component * 0.35) + 
+             		(Vegetation_Component * 0.15) + 
+             		(Temporal_Component * 0.10)
+
+The current idea is to put more weight on the spatial component that the others because that is hard evidence of tick presence and movement. Weather has previously shown to have a significant effect on tick behavior, so that’s the next most important.
+
+##Spatial Component
+
+Spatial_Component = (Latitude_Effect + Longitude_Effect + Vector_Effect) / 3
+Latitude_Effect = Normalized coefficient showing E/W prevalence trend
+Longitude_Effect = Normalized coefficient showing N/S prevalence trend  
+Vector_Effect = Distance/direction probability of tick movement 
+                  (ticks observed moving NE will increase risk in squares NE of current observations)
+
+Logistic regression will be fit with lat/long/lat*long interaction, and the coefficients will be extracted and normalized to 0-1 scale. From there, we can use date of collection data to calculate movement vectors from time-sequenced observations and weight recent vectors more heavily (last 60 days = 100%, before that = 50%, for example).
+
+##Weather Component
+
+Weather_Component = (Precip_Risk + Temp_Risk + Humidity_Risk) / 3
+Precip_Risk = How much observed precipitation aligns with tick presence
+Temp_Risk = How much observed temperature aligns with tick presence 
+Humidity_Risk = How much observed humidity aligns with tick presence
+
+For each season separately, calculate the mean/median weather values where ticks were observed and compare forecasted weather (future weather) to observed "tick-favorable" weather profiles. Calculate deviation from ideal range: 
+
+Risk = 1 - |Forecasted_Value - Mean_Observed_Value| / Max_Range
+
+Cap at 0 if outside favorable range, scale to 0-1 so that if it’s way too cold or warm the likelihood will go down. Might need to adjust this or make no cap as more research about tick hardiness comes through.
+
+##Vegetation Component
+
+Vegetation_Component = NDVI_Risk + Vegetation_Type_Risk / 2
+
+NDVI_Risk = Normalized score (0-1) of vegetation greenness 
+Vegetation_Type_Risk = Likelihood score of vegetation type observed  in tick collection locations
+
+This one’s pretty simple, and is a smaller component, it just weights areas with types and NDVIs more associated with ticks as a higher risk score.
+
+##Temporal Component
+
+Temporal_Component = Season_Risk * Recency_Weight
+Season_Risk = Prevalence of ticks in that season (e.g., Aug=0.85, Jan=0.15)
+Recency_Weight = 1.0 for observations in past 30 days, 0.7 for 31-90 days, 0.4 for 90+ days
+
+It’s been very well established already that season plays a big role in tick bite prevalence, and we want to give more weight to more recent observations of tick presence. This is just the “ticks were seen here recently” data though, the recent movement is accounted for in the vector/spatial component.
+
+
+
+#Data Tables
+```{r}
+library(readxl)
+library(tidyverse)
+library(lubridate)
+
+# STEP 1: READ AND CLEAN THE DATA
+df <- read_excel("app_data.xlsx", sheet = "lymealert-real-predictions-2026")
+
+# CRITICAL: Convert latitude, longitude, and confidence to numeric
+
+df <- df %>%
+  mutate(
+  latitude = as.numeric(latitude),
+  longitude = as.numeric(longitude),
+  primary_confidence = as.numeric(primary_confidence),
+  parsed_confidence = as.numeric(parsed_confidence),
+  captured_at_utc = as.POSIXct(captured_at_utc),
+  control_line = as.logical(control_line),
+  test_line = as.logical(test_line)
+)
+
+# Quick look
+head(df)
+str(df)
+dim(df)
+```
+
+##descriptive
+```{r}
+# TABLE 1: OVERALL DESCRIPTIVE CHARACTERISTICS
+
+table1 <- tibble(
+
+Characteristic = c(
+
+"Total Observations",
+"Result - Positive",
+"Result - Negative",
+"Result - Invalid",
+"Mean Confidence (Primary)",
+"Mean Confidence (Parsed)",
+"Control Line Present",
+"Test Line Present",
+"Date Range (First)",
+"Date Range (Last)",
+"Geographic Range - Min Latitude",
+"Geographic Range - Max Latitude",
+"Geographic Range - Min Longitude",
+"Geographic Range - Max Longitude"
+),
+
+Value = c(
+nrow(df),
+paste0(sum(df$result == "positive", na.rm = TRUE),
+       " (",
+round(sum(df$result == "positive", na.rm = TRUE)/nrow(df)*100, 1),
+"%)"),
+paste0(sum(df$result == "negative", na.rm = TRUE),
+" (",
+round(sum(df$result == "negative", na.rm = TRUE)/nrow(df)*100, 1),
+"%)"),
+paste0(sum(df$result == "invalid", na.rm = TRUE),
+" (",
+round(sum(df$result == "invalid", na.rm = TRUE)/nrow(df)*100, 1),
+"%)"),
+paste0(round(mean(df$primary_confidence, na.rm = TRUE), 3),
+" ± ",
+round(sd(df$primary_confidence, na.rm = TRUE), 3)), paste0(round(mean(df$parsed_confidence, na.rm = TRUE), 3),
+" ± ",
+round(sd(df$parsed_confidence, na.rm = TRUE), 3)), paste0(sum(df$control_line == TRUE, na.rm = TRUE),
+" (",
+round(sum(df$control_line == TRUE, na.rm = TRUE)/nrow(df)*100, 1),
+"%)"),
+paste0(sum(df$test_line == TRUE, na.rm = TRUE),
+" (",
+round(sum(df$test_line == TRUE, na.rm = TRUE)/nrow(df)*100, 1),
+"%)"),
+as.character(min(df$captured_at_utc, na.rm = TRUE)), 
+as.character(max(df$captured_at_utc, na.rm = TRUE)),
+round(min(df$latitude, na.rm = TRUE), 4),
+round(max(df$latitude, na.rm = TRUE), 4),
+round(min(df$longitude, na.rm = TRUE), 4),
+round(max(df$longitude, na.rm = TRUE), 4)
+)
+
+)
+print(table1)
+
+# Save Table 1 as CSV
+write.csv(table1, "Table1_Overall_Characteristics.csv", row.names = FALSE)
+```
+
+##results 
+```{r}
+# TABLE 2: SUMMARY OF TEST RESULTS BY CLASSIFICATION
+
+table2 <- df %>%
+  filter(!is.na(result)) %>%
+  group_by(result) %>%
+  summarise(
+    N = n(),
+    Percentage = paste0(round(n()/nrow(df)*100, 1), "%"),
+    Mean_Confidence = round(mean(primary_confidence, na.rm = TRUE), 3),
+    SD_Confidence = round(sd(primary_confidence, na.rm = TRUE), 3), .groups = 'drop'
+    ) %>%
+  rename("Result Type" = result,
+         "Count" = N,
+         "%" = Percentage,
+         "Mean Conf" = Mean_Confidence,
+         "SD Conf" = SD_Confidence)
+
+# Add total row
+
+table2_total <- tibble(
+  "Result Type" = "TOTAL",
+  Count = nrow(df),
+  "%" = "100%",
+  "Mean Conf" = round(mean(df$primary_confidence, na.rm = TRUE), 3),
+  "SD Conf" = round(sd(df$primary_confidence, na.rm = TRUE), 3)
+)
+
+table2 <- bind_rows(table2, table2_total)
+print(table2)
+
+# Save Table 2 as CSV
+
+write.csv(table2, "Table2_Results_Summary.csv", row.names = FALSE)
+```
+
+##invalid reasons
+```{r}
+# TABLE 3: INVALID TESTS - BREAKDOWN BY REASON
+
+invalid_reasons <- df %>%
+  filter(result == "invalid") %>%
+  group_by(invalid_reason) %>%
+  summarise(
+    Count = n(),
+    Percentage = paste0(round(n()/sum(df$result == "invalid", na.rm = TRUE)*100, 1), "%"),
+    .groups = 'drop'
+    ) %>%
+  replace_na(list(invalid_reason = "Not specified")) %>%
+  arrange(desc(Count)) %>%
+  rename("Invalid Reason" = invalid_reason, "N" = Count)
+print(invalid_reasons)
+
+# Save Table 3 as CSV
+
+write.csv(invalid_reasons, "Table3_Invalid_Reasons.csv", row.names = FALSE)
+```
+
+##geographic dist
+```{r}
+# TABLE 4: GEOGRAPHIC DISTRIBUTION (GROUPED BY LOCATION)
+
+# Create location groups based on latitude/longitude clusters
+df <- df %>%
+  mutate(
+    location = case_when(
+                          latitude > 40 & longitude < -70 ~ "Northeast USA",
+                         latitude > 34 & latitude <= 40 & longitude < -70 ~ "Mid-Atlantic USA",
+                         latitude < 25 & longitude > 70 ~ "South Asia",
+                         latitude < 5 & longitude > 100 ~ "Southeast Asia",
+                         TRUE ~ "Other"
+                         )
+    )
+
+geographic_dist <- df %>%
+  filter(!is.na(location)) %>%
+  group_by(location) %>%
+  summarise(
+    "Observations (N)" = n(),
+    "Percentage" = paste0(round(n()/nrow(df)*100, 1), "%"),
+    "Positive (N)" = sum(result == "positive", na.rm = TRUE),
+    "Positive %" = paste0(round(sum(result == "positive", na.rm = TRUE)/n()*100, 1), "%"),
+    "Negative (N)" = sum(result == "negative", na.rm = TRUE),
+    "Negative %" = paste0(round(sum(result == "negative", na.rm = TRUE)/n()*100, 1), "%"),
+    "Invalid (N)" = sum(result == "invalid", na.rm = TRUE),
+    "Invalid %" = paste0(round(sum(result == "invalid", na.rm = TRUE)/n()*100, 1), "%"),
+    .groups = 'drop'
+)
+
+print(geographic_dist)
+
+# Save Table 4 as CSV
+
+write.csv(geographic_dist, "Table4_Geographic_Distribution.csv", row.names = FALSE)
+```
+
+##monthly dist
+```{r}
+# TABLE 5: TEMPORAL DISTRIBUTION (BY MONTH)
+
+temporal_dist <- df %>%
+  mutate(month = floor_date(captured_at_utc, "month")) %>%
+  filter(!is.na(month)) %>%
+  group_by(month) %>%
+  summarise(
+    "Observations (N)" = n(),
+    "Positive" = sum(result == "positive", na.rm = TRUE),
+    "Negative" = sum(result == "negative", na.rm = TRUE),
+    "Invalid" = sum(result == "invalid", na.rm = TRUE),
+    .groups = 'drop'
+    ) %>%
+  arrange(month) %>%
+  mutate(month = as.character(month))
+print(temporal_dist)
+
+# Save Table 5 as CSV
+
+write.csv(temporal_dist, "Table5_Temporal_Distribution.csv", row.names = FALSE)
+```
+
+##quality metrics
+```{r}
+# TABLE 6: QUALITY METRICS
+
+quality_metrics <- tibble(
+
+Metric = c(
+  "Tests with Valid Control Line",
+  "Tests with Visible Test Line",
+  "Tests with Both Lines Present",
+  "Mean Primary Confidence",
+  "Median Primary Confidence",
+  "Min Primary Confidence",
+  "Max Primary Confidence"
+),
+Value = c(
+  paste0(sum(df$control_line == TRUE, na.rm = TRUE),
+         " (",
+         round(sum(df$control_line == TRUE, na.rm = TRUE)/nrow(df)*100, 1),
+         "%)"),
+  paste0(sum(df$test_line == TRUE, na.rm = TRUE),
+         " (",
+         round(sum(df$test_line == TRUE, na.rm = TRUE)/nrow(df)*100, 1),
+         "%)"),
+  paste0(sum(df$control_line == TRUE & df$test_line == TRUE, na.rm = TRUE),
+         " (",
+         round(sum(df$control_line == TRUE & df$test_line == TRUE, na.rm = TRUE)/nrow(df)*100, 1),
+         "%)"),
+  round(mean(df$primary_confidence, na.rm = TRUE), 3),
+  round(median(df$primary_confidence, na.rm = TRUE), 3),
+  round(min(df$primary_confidence, na.rm = TRUE), 3),
+  round(max(df$primary_confidence, na.rm = TRUE), 3)
+  )
+)
+
+print(quality_metrics)
+
+# Save Table 6 as CSV
+
+write.csv(quality_metrics, "Table6_Quality_Metrics.csv", row.names = FALSE)
+```
+
+#summary
+```{r}
+cat("QUICK SUMMARY:\n")
+
+cat("Total observations:", nrow(df), "\n")
+
+cat("Positive results:", sum(df$result == "positive", na.rm = TRUE), "\n")
+
+cat("Negative results:", sum(df$result == "negative", na.rm = TRUE), "\n")
+
+cat("Invalid results:", sum(df$result == "invalid", na.rm = TRUE), "\n")
+```

@@ -1,0 +1,5 @@
+"Result Type","Count","%","Mean Conf","SD Conf"
+"invalid",76,"41.8%",0.989,0.021
+"negative",69,"37.9%",0.952,0.009
+"positive",37,"20.3%",0.95,0
+"TOTAL",182,"100%",0.963,0.022

@@ -1,0 +1,7 @@
+Variable,Complete (N),Missing (N),% Complete
+Temperature (mean),5000,0,100%
+Humidity (mean),5000,0,100%
+Precipitation (sum),5000,0,100%
+Latitude/Longitude,5000,0,100%
+Season,5000,0,100%
+All Environmental Variables Complete,5000,0,100%

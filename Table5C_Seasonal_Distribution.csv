@@ -1,0 +1,5 @@
+Season,Total (N),Tested (N),Positive (N),Positive %,Negative (N)
+autumn,1376,1376,597,43.4%,779
+spring,2240,2240,694,31%,1546
+summer,1337,1337,280,20.9%,1057
+winter,47,47,14,29.8%,33

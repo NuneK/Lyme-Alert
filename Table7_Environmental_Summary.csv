@@ -1,0 +1,9 @@
+Result,Season,N,Mean Temp (°C),SD Temp,Mean Humidity (%),SD Humidity,Mean Precip (mm),SD Precip
+positive,autumn,597,9.63,5.26,78.7,11.6,4.52,10.86
+positive,spring,694,11,5.33,69.5,14.1,2.92,5.97
+positive,summer,280,19.48,4.01,71.2,14.1,2.88,5.37
+positive,winter,14,4.04,3.76,75.4,15.1,3.78,5.24
+negative,autumn,779,9.41,5.97,77.2,11.8,3.88,9.73
+negative,spring,1546,12.18,4.97,71,13.1,2.46,4.59
+negative,summer,1057,19.79,4.06,71.8,13.1,3.15,6.59
+negative,winter,33,1.88,5.4,68.5,14,3.39,5.73

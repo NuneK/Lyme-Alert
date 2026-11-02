@@ -140,6 +140,50 @@ ggsave(plot = heatmap, filename = fp, device = "png")
 lapply(2008:2023, US_year_heatmap)
 ```
 
+```{r}
+US_cases_longer
+
+library(dplyr)
+library(ggplot2)
+library(scales)
+
+# Sum cases across states for each year
+US_cases_annual <- US_cases_longer %>%
+  mutate(Year = as.numeric(as.character(Year))) %>%
+  group_by(Year) %>%
+  summarise(
+    Cases = sum(Cases, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(US_cases_annual, aes(x = Year, y = Cases)) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 2) +
+  geom_point(
+    data = filter(US_cases_annual, Year %in% c(2008, 2023)),
+    color = "red",
+    size = 3
+  ) +
+  geom_text(
+    data = filter(US_cases_annual, Year %in% c(2008, 2023)),
+    aes(label = comma(Cases)),
+    vjust = -0.8,
+    color = "red"
+  ) +
+  scale_x_continuous(breaks = pretty(US_cases_annual$Year)) +
+  scale_y_continuous(labels = comma,
+                     expand = expansion(mult = c(0, 0.15))
+                     ) +
+  labs(
+    title = "Annual Confirmed Lyme Disease Cases in the United States",
+    subtitle = "Total reported cases summed across states",
+    x = "Year",
+    y = "Total reported cases"
+  ) +
+  theme_minimal()
+```
+
+
 Now, this is just case numbers. I wonder if I can make prevalence maps...
 
 To do that, I'd need state populations for every year between 2008 and 2023, 
@@ -177,7 +221,7 @@ pop_2010s <- read_csv(
 #the rows that have 0s in them.
 
 pop_2010s <- pop_2010s %>%
-  filter(SEX == 0, ORIGIN == 0) %>% #all sexees and all origins
+  filter(SEX == 0, ORIGIN == 0) %>% #all sexes and all origins
   group_by(NAME) %>%
   summarise(across(starts_with("POPESTIMATE"), sum, .names = "{.col}")) %>%
   tidyr::pivot_longer(-NAME, names_to = "year_var", values_to = "population") %>%
@@ -283,8 +327,8 @@ incidence_heatmap <- function(year_choice) {
     filter(year == year_choice)
 
 #join
-merged_data <- left_join(US_map, incidences, by = "State")
-as.data.frame(merged_data)
+merged_data <- left_join(US_map, incidences, by = "State") %>%
+  as.data.frame(merged_data)
 
 #for standardization
 inci_limits <- c(0, 30)
@@ -325,4 +369,8 @@ image_write(image = heatmaps_animated, path = "US_inci_heatmap.gif")
 Okay, very cool maps! Now for the fun part. 
 
 Gotta make some graphs and models, then graph the models.
+
+```{r}
+ggplot(data = merged_data, mapping = aes(x = ))
+```
 

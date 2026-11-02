@@ -1,0 +1,1383 @@
+---
+title: "Bebop models"
+author: "Zo Kupelian"
+date: "2026-10-06"
+output: pdf_document
+---
+
+The goal of this is to build a predictive model with the Bebop data that can be
+scaled as we get more data from LymeAlert.
+
+For now, this will only be New Hampshire because that's where the vast majority
+of the data is located.
+
+Random forest plot, I guess! Many branches for each of the individual covars.
+Logistic regression first, though.
+
+libraries
+```{r}
+library(ggplot2)
+library(tidyverse)
+library(dplyr)
+library(maps)
+library(usethis)
+library(httr)
+library(httr2)
+library(jsonlite)
+library(purrr)
+library(lubridate)
+library(tigris)
+library(sf)
+library(noaa)
+library(tibble)
+library(stringr)
+library(tidyr)
+library(broom)
+library(glmnet)
+```
+
+# load'n'look
+
+```{r}
+#establishing characteristics of data 
+
+FET <- read.csv("FET_OK.csv")  #loading in Final Edition Tested dataset from 
+                               #Olivia - thanks Olivia!
+head(FET)                      #looking at 1st 10 rows
+nrow(FET)                      #how many ticks we have data for 
+
+sum(is.na(FET$latitude))       #how many latitude data points we're missing
+sum(is.na(FET$longitude))      #how many longitude data points we're missing
+
+FET <- FET[!is.na(FET$longitude) & !is.na(FET$latitude), ]
+
+#making a subset of the remaining data that is limited to New England, since
+#we have some outliers that are probably just random error and shouldn't factor
+#into our analysis
+
+#NOTE: FET_ne IS LIMITING COORDS TO BE IN NEW ENGLAND. WHEN DATA OUTSIDE OF NEW 
+#ENGLAND IS ADDED, REMOVE THIS LIMITATION
+
+FET_ne <- subset(
+  FET,
+  longitude >= -73.7 & longitude <= -66.9 &  #these coords include all of
+  latitude  >= 41.0  & latitude  <= 47.5     #the NE states, can be expanded
+)
+```
+
+
+## transformation
+```{r}
+#making YES = 1 and NO = 0 for tick_infection and tick_infection_tested
+#important for logistic regression
+
+#these two columns are whether or not the tick in question has been tested 
+#(tick_infection_tested) and if that test came back positive for lyme disease 
+#(tick infection)
+
+FET_ne$tick_infection_tested <- ifelse(FET_ne$tick_infection_tested == "YES", 1, 0)
+FET_ne$tick_infection <- ifelse(FET_ne$tick_infection == "YES", 1, 0)
+
+#creating an additional "date" column from collection date information for use
+#later when scraping for weather data on a particular date
+
+FET_ne$date <- as.Date(       #useful function, requires day month and year
+  paste(
+    FET_ne$collection_year,
+    FET_ne$collection_month,
+    FET_ne$collection_day,
+    sep = "-"),
+  format = "%Y-%m-%d"
+)
+```
+
+#exploration
+```{r}
+#just for ticks that HAVE BEEN TESTED, I want to see across all years which 
+#months we see more ticks tested
+
+ticks_by_month_all_graph <- FET_ne %>%
+  filter(FET_ne$tick_infection_tested == 1) %>%           #graphing all the ticks
+  ggplot(aes(x = factor(FET_ne$collection_month))) +      #that HAVE been tested
+  geom_bar() +
+  labs(
+    x = "Collection Month",
+    y = "Ticks Tested",
+    title = "Ticks Tested per Month (all time)"
+  )
+ticks_by_month_all_graph
+
+#now just for the ticks that TESTED POSITIVE by month across all years
+
+positives_by_month_all_graph <- FET_ne %>%
+  filter(tick_infection == 1) %>%                 #only graphing the ticks
+  ggplot(aes(x = factor(collection_month))) +     #that tested positive
+  geom_bar() +
+  labs(
+    x = "Collection Month",
+    y = "Ticks Tested Positive",
+    title = "Ticks Positive per Month (all time)"
+  )
+positives_by_month_all_graph
+
+#should probably do a prevalence graph after this for the code submission
+```
+
+```{r}
+#now generate the same graphs, but by year
+
+ticks_by_year_graph <- FET_ne %>%
+  filter(FET_ne$tick_infection_tested == 1) %>%           #only graphing the ticks
+  ggplot(aes(x = factor(collection_year))) +      #that HAVE been tested
+  geom_bar() +
+  labs(
+    x = "Collection Year",
+    y = "Ticks Tested",
+    title = "Ticks Tested per Year"
+  )
+ticks_by_year_graph
+
+#now just for the ticks that TESTED POSITIVE by month across all years
+
+positives_by_year_graph <- FET_ne %>%
+  filter(FET_ne$tick_infection == 1) %>%         #only graphing the ticks
+  ggplot(aes(x = factor(collection_year))) +     #that tested positive
+  geom_bar() +
+  labs(
+    x = "Collection Year",
+    y = "Ticks Tested Positive",
+    title = "Ticks Positive per Year"
+  )
+positives_by_year_graph
+```
+
+```{r}
+#okay, now we'll just do total number of ticks collected by year
+total_ticks_by_year_graph <- FET_ne %>%
+  ggplot(aes(x = factor(collection_year))) +
+  geom_bar() +
+  labs(
+    x = "Collection Year",
+    y = "Ticks Collected",
+    title = "Ticks Collected per Year"
+  )
+total_ticks_by_year_graph
+```
+
+It's weird 2022 and 2023 are so low, we'd actually expect to see the opposite. 
+Actually, I was expecting to see an increase over time generally. Probably some 
+missing data, but this will skew our significance by year.
+
+## ratios
+
+Of the ticks that were tested, what *proportion* are positive each year? How 
+does it change year to year?
+```{r}
+#annual_summary is just grouping by collection year and adding up all of the 
+#ticks collected and the results of the tests to create a "prevalence" column
+
+#prevalence is taking all of the positives and putting them over the number of
+#ticks tested for the entire year 
+
+annual_summary <- FET_ne %>%
+  group_by(collection_year) %>%
+  summarise(                       #just adding up all positives and all tests
+    tested = sum(tick_infection_tested == 1, na.rm = TRUE),
+    positive = sum(tick_infection == 1, na.rm = TRUE),
+    .groups = "drop"
+  ) 
+
+#also want standard error and CIs here
+annual_summary <- annual_summary %>%
+  mutate(
+    prevalence = positive / tested,
+    se = sqrt(prevalence * (1 - prevalence) / tested), #standard error
+    lower_ci = pmax(0, prevalence - 1.96 * se), #lower 95% confidence interval
+    upper_ci = pmin(1, prevalence + 1.96 * se)  #upper 95% confidence interval
+  )
+
+#testing if there's significant difference across years
+
+#measuring the difference in positive vs. negative ticks in cbind() beacuse
+#we need the total number of ticks that are tested, which the prevalence 
+#variable we just made doesn't give us. Prevalence is just a ratio.
+
+#collection_year has to be a factor, otherwise it'll be treated as a continuous
+#numerical variable, and we're not measuring years in like 2022.5 or something
+
+prev_across_years_model <- glm(
+  cbind(positive, tested - positive) ~ factor(collection_year),
+  data = annual_summary,
+  family = binomial
+)
+
+drop1(prev_across_years_model, test = "Chisq") #LRT
+
+#these results tell us that prevalence does in fact differ across years
+#because this is just prevalence among ticks tested and not dependent on the
+#number of ticks collected per year - this way,  the weird data discrepancies 
+#don't actually invalidate this finding.
+
+#these results will compare prevalence between years, whether it's > or <
+summary(prev_across_years_model) #log odds difference between adjacent years
+
+#test for a linear trend over time
+prevtrend_across_years_model <- glm(
+  cbind(positive, tested - positive) ~ collection_year,
+  data = annual_summary,
+  family = binomial
+)
+
+summary(prevtrend_across_years_model)
+
+#plot positive ratio over time
+ggplot(annual_summary, aes(x = collection_year, y = prevalence)) +
+  geom_line(group = 1) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(ymin = lower_ci, ymax = upper_ci),
+    width = 0.2
+  ) +
+  scale_y_continuous(
+    labels = scales::percent_format(accuracy = 1),
+    limits = c(0, 1)
+  ) +
+  labs(
+    x = "Collection Year",
+    y = "% of Collected Ticks Testing Positive",
+    title = "Annual Lyme-in-Tick Prevalence"
+  ) +
+  theme_bw()
+```
+Significant upward trend between 2017 and 2023, larger CIs for 2022 and 2023
+because those two years had significantly less data to work with. 
+
+##mapping
+
+This is all just descriptive and visualization
+
+```{r}
+#making a map of coord distribution on just the ne_states
+
+states_map <- map_data("state") #built-in US state border coordinates for 
+                                #ggplot
+ne_states <- subset(            #picking just the NE states
+  states_map,
+  region %in% c(
+    "massachusetts", "maine", "vermont", "new hampshire", "rhode island", 
+    "connecticut"
+  )
+)
+
+all_time_NE <- ggplot() +
+  geom_polygon(                             #geom_polygon, weird state shapes
+    data = ne_states,                       #need state shape data from maps
+    aes(x = long, y = lat, group = group),  #ne_states has these columns
+    fill = "grey25",                        #color of states
+    color = "white"                         #color of state borders
+  ) +
+  geom_point(                               #now plot collection locations
+    data = FET_ne,
+    aes(x = longitude, y = latitude, color = factor(tick_infection)),
+    alpha = 0.5,
+    size = 1.5
+  ) + 
+  coord_fixed(1.3) +   #corrects aspect ratio, looks squished otherwise
+  labs(
+    color = "Positive Tests",
+    title = "Dist. in New England (All Time)"
+  )
+all_time_NE
+```
+
+##result and coords
+```{r}
+plot(FET_ne$longitude, FET_ne$latitude,
+     col = ifelse(FET_ne$tick_infection == 1, "red", "black"),
+     pch = 19,
+     xlab = "Longitude", ylab = "Latitude")
+legend("topright", legend = c("Infected", "Not infected"),
+       col = c("red", "black"), pch = 19)
+```
+
+
+#scraping
+
+This is just data prep for scraping
+```{r}
+#have to remove any ticks missing latitude, longitude, or date
+
+FET_clean <- FET_ne %>%
+  filter(
+    !is.na(latitude),
+    !is.na(longitude),
+    !is.na(date)
+  )
+nrow(FET_clean) #cleans out 149 ticks of missing data for a perfect n = 5000 
+```
+
+```{r}
+weather_keys <- FET_clean %>%
+  distinct(latitude, longitude, date) #replace distinct(), it's removing
+                                      #duplicate points that we want
+
+#makes that dataframe into a list
+weather_list <- vector("list", nrow(weather_keys))
+
+#load in my custom function scrape_weather
+source("scrape_weather.R")
+```
+
+
+##weather data
+```{r}
+#----------------------------------------------------------------------
+for (i in seq_len(nrow(weather_keys))) {
+
+  if (i %% 100 == 0) {
+    message("Completed ", i, " of ", nrow(weather_keys), " weather requests")
+  }
+#----------------------------------------------------------------------
+#everything in the above chunk is a sanity check
+#this stuff needs optimizing, basically here to tell me how long below takes
+  
+  weather_list[[i]] <- scrape_weather(
+    latitude = weather_keys$latitude[i],
+    longitude = weather_keys$longitude[i],
+    date = weather_keys$date[i]
+  )
+
+  #Sys.sleep(0.2)   #to avoid hammering the API, this is the bottleneck
+}
+weather_df <- dplyr::bind_rows(weather_list)
+head(weather_df)
+
+#this is returning everything as a list, so I need to unlist it
+weather_df <- weather_df %>%
+  mutate(across(
+    where(is.list),
+    ~ unlist(.x)
+  ))
+head(weather_df)
+```
+
+Add it together and clean it up
+```{r}
+FET_total<- FET_ne %>%
+  left_join(weather_df, 
+            b = c("longitude", "latitude", "date"))
+head(FET_total)
+
+FET_total <- FET_total %>%
+  select("collection_day", "collection_month", "collection_year", 
+         "tick_infection_tested", "tick_infection", "latitude", "longitude", 
+         "date", "temperature_mean", "temperature_max", "temperature_min",
+         "humidity_mean", "precipitation_sum", "rain_sum", "snowfall_sum",
+         "precipitation_hours")
+```
+
+Basic logistic model:
+tick_infection ~ collection_month + latitude + longitude + temperature_mean + temperature_max + temperature_min
+
+##NDVI
+
+I'm not going to bother with making a separate function and loading it in here,
+since it's just one piece of information. NASA API is turning out to be a pain,
+so I'm just making a .CSV to upload manually to the website, and get a return
+for these ~5,000 points to re-upload to this markdown.
+
+***THIS IS NOT AN AUTOMATED PROCESS AND WILL NEED TO BE AUTOMATED OUTSIDE OF BEBOP LABS DATA***
+
+This chunk is just for getting NDVI, we're still working with FET_total
+
+```{r}
+coords_df <- data.frame(
+  site_id = 1:nrow(FET_total),
+  lat = FET_total$latitude,
+  lon = FET_total$longitude,
+  date = FET_total$date
+)
+
+# Rename for ease of use
+names(coords_df) <- c("site_id", "lat", "lon", "date")
+
+# date needs to be formatted for NASA
+coords_df[order(as.Date(coords_df$date, format = "%d/%m/%Y")), ]
+coords_df
+
+sum(is.na(coords_df$date))
+# about 131 missing dates from coords_df which is less than ideal, but not 
+# catastrophic, I'll just have to filter them out
+
+#remove those NAs
+coords_clean <- coords_df %>%
+  filter(!is.na(date))
+nrow(coords_clean)
+
+#results in exactly 5,000 ticks, which is both nice and sort of surprising.
+
+#earliest an latest days
+min(coords_clean$date)
+max(coords_clean$date)
+
+# Create CSV of just coordinates for the NASA earthdata input
+coords_upload <- coords_df %>%
+  select(site_id, lat, lon, date) %>%
+  rename(latitude = lat, longitude = lon)
+
+write.csv(coords_upload, "coordinates_for_appeears.csv", row.names = FALSE)
+```
+
+Key here is to match each row's date to the appropriate satellite observation - they don't necessarily have an observation on every day.
+
+
+
+
+###scrape attempt (fail)
+```{r}
+api_key <- "96cfae70b1c6c31f2eed97e2ca6b0334"
+
+get_ndvi_agromonitoring <- function(lat, lon, date, api_key) {
+  
+  # Format date for API (YYYY-MM-DD)
+  date_str <- as.character(date)
+  
+  # Construct URL
+  url <- paste0(
+    "https://api.agromonitoring.com/agro/1.0/ndvi/history?",
+    "lat=", lat, "&lon=", lon,
+    "&appid=", api_key
+  )
+  
+  tryCatch({
+    response <- GET(url)
+    data <- fromJSON(content(response, "text"))
+    
+    # Find closest date to your requested date
+    if (length(data) > 0) {
+      # Convert to dataframe
+      df <- as.data.frame(do.call(rbind, data))
+      df$date <- as.Date(df$date, origin = "1970-01-01")
+      
+      # Find closest date
+      closest <- df[which.min(abs(as.Date(df$date) - as.Date(date_str))), ]
+      
+      return(list(
+        lat = lat,
+        lon = lon,
+        requested_date = date_str,
+        actual_date = closest$date,
+        ndvi = as.numeric(closest$value)
+      ))
+    } else {
+      return(NULL)
+    }
+  }, error = function(e) {
+    print(paste("Error for", lat, lon, ":", e$message))
+    return(NULL)
+  })
+}
+
+# Test with one point first
+test <- get_ndvi_agromonitoring(
+  lat = FET_total$latitude[1],
+  lon = FET_total$longitude[1],
+  date = FET_total$date[1],
+  api_key = api_key
+)
+
+print(test)
+```
+
+### if fail, load in
+
+may have to consider cloud/snow masking, look into this for true NDVI data for
+each of the regions. especially a concern for new hampshire
+
+```{r}
+NDVI <- read.csv("NDVI-request-MOD13Q1-061-results.csv")
+nrow(NDVI) 
+nrow(FET_total)
+
+NDVI <- NDVI %>%
+  select("Latitude", "Longitude", "Date", "MOD13Q1_061__250m_16_days_NDVI")
+
+NDVI_clean <- subset(
+  NDVI, 
+  MOD13Q1_061__250m_16_days_NDVI >= -1 & MOD13Q1_061__250m_16_days_NDVI <= 1
+  )
+
+min(NDVI_clean$MOD13Q1_061__250m_16_days_NDVI)
+max(NDVI_clean$MOD13Q1_061__250m_16_days_NDVI)
+nrow(NDVI_clean) #cleaned out 231 data points with an invalid NDVI score
+nrow(NDVI) # number of longitudes*number of dates
+
+#so for every date NASA collected for, we pulled ALL the longitudes we have. Oh god.
+# we have NDVI scores for every set of coordinates for every collection day between 1/28/2017 and 12/13/2023
+# there were 159 collection dates between 1/28/2017 and 12/13/2023
+
+#the number of data points in NDVI_clean is nowhere near FET_total :')
+
+# but, lowest NDVI is -0.1971, so NH is doing remarkably well on the NDVI scale across
+# all 6 years of data collection. Impressive!
+
+NDVI_clean <- NDVI_clean %>%
+  rename(date = Date)
+FET_total
+NDVI_clean
+
+class(NDVI_clean[["Latitude"]])
+length(unique(NDVI_clean[["Latitude"]])) #701, 12 more than we expect
+length(unique(FET_total[["latitude"]]))  #689
+
+length(unique(NDVI_clean[["Longitude"]])) #702, again 12 more than we expect
+length(unique(FET_total[["longitude"]])) #690
+
+NDVI_clean$date <- as.Date(NDVI_clean$date) 
+
+length(unique(NDVI_clean[["date"]])) #159 unique dates
+length(unique(FET_total[["date"]])) #1107 unique dates. Little bit of a gap there
+
+#so, for every point in FET_total, we need to take the closest date in NDVI_clean's NDVI score and join that to FET_total
+# new function below, yay!
+
+NDVI_clean <- NDVI_clean %>%
+  rename(NDVI_score = MOD13Q1_061__250m_16_days_NDVI, satellite_date = date) #this name really needs to change
+NDVI_clean
+
+# just to keep FET_total in an order for my own sanity
+FET_indexed <- FET_total %>%
+  mutate(FET_row_id = row_number()) %>%
+  rename(collection_date = date)
+
+FET_final <- FET_indexed %>%
+  left_join(
+    NDVI_clean, by = join_by(
+      latitude == Latitude,
+      longitude == Longitude,
+      closest(collection_date >= satellite_date) #closest prior-date match, not absolute closest date, could change.
+    ),                                           #probably still very, very close
+    relationship = "many-to-one" #since we've pulled every pair of coords for every collection date, it's a many to one
+  )
+FET_final
+
+identical(FET_final$collection_date, FET_final$satellite_date) #these are NOT the same and we wouldn't expect them to be
+
+# I do want to see how far apart these dates are, though. If the NDVI collection date is crazy different than the tick collection
+#date, that's a little concerning.
+
+FET_final_datediff <- FET_final %>%
+  mutate(day_between = as.numeric(difftime(satellite_date, collection_date, units = "days")))
+summary(FET_final_datediff$day_between)
+```
+
+This isn't awful, the worst we're seeing is 15 days of difference. I'm not mad, NDVI probably won't change too much in 15 days.
+
+Make a season column and a month column, 3-5 being spring, 6-8 being summer, 9-11 fall, 12-2 winter
+
+# Finish FET_total
+**RUN THIS CODE BEFORE FET_FINAL**
+
+```{r}
+FET_total <- FET_total %>%
+  mutate(season = case_when(
+    collection_month %in% c(1, 2, 12) ~ "winter",
+    collection_month %in% c(3, 4, 5) ~ "spring",
+    collection_month %in% c(6, 7, 8) ~ "summer",
+    collection_month %in% c(9, 10, 11) ~ "autumn"
+    )
+    ) %>%
+  mutate(month_name = case_when(
+    collection_month %in% 1 ~ "january",
+    collection_month %in% 2 ~ "february",
+    collection_month %in% 3 ~ "march",
+    collection_month %in% 4 ~ "april",
+    collection_month %in% 5 ~ "may",
+    collection_month %in% 6 ~ "june",
+    collection_month %in% 7 ~ "july",
+    collection_month %in% 8 ~ "august",
+    collection_month %in% 9 ~ "september",
+    collection_month %in% 10 ~ "october",
+    collection_month %in% 11 ~ "november",
+    collection_month %in% 12 ~ "december",
+  )) %>%
+  filter(!is.na(date)) %>% #taking out every point that's missing date
+  rename(was_it_tested = tick_infection_tested, was_it_positive = tick_infection)
+
+FET_total #now includes season and month name
+```
+
+#Power and SS 
+
+##SS
+```{r}
+#install.packages("MKpower")
+library(MKpower)
+#?ssize.auc.ci
+
+ssize.auc.ci(
+  AUC = 0.8, 
+  delta = 0.1,  # Distance = AUC 0.70 --> 0.80, can be adjusted for limiting range
+  sig.level = 0.05, 
+  power = 0.80, #80% of the time, if the true AUC really is 0.80, my confidence interval will exclude < 0.70 and I'll correctly conclude my model works
+  prev = 0.35 # pulled approximately from the exploration graphs I made earlier
+)
+
+################### FINAL SS CALCS #####################
+
+# remapped with a 0.02 (2% CI around 0.9 an AUC of 0.9) with the 31.7% prevalence I calculated
+ss <- ssize.auc.ci(
+  AUC = 0.90, 
+  delta = 0.02,  # Distance = AUC 0.90 --> 0.88 and 0.92, can be adjusted for limiting range
+  sig.level = 0.05, 
+  power = 0.90, #90% of the time, if the true AUC really is 0.90, my confidence interval will exclude < 0.88 and I'll correctly conclude my model works
+  prev = 0.317 # pulled exactly from my entire data set
+)
+ss
+
+# note: n is number of cases, n1 is number of controls. add for full sample size needed
+
+total_ss <- ss$n + ss$n1
+total_ss
+
+########################################################
+
+#what's the difference between the AUC and power inputs here? good question!
+
+# AUC is the TARGET auc, power is the actual power parameter
+
+# to achieve 90% power to detect AUC = 0.90 with delta = 0.02, I need n = 3136.967 samples
+```
+
+This I can work with, a total sample size of 2265.036, 718.0163 of which are 
+positives and the remaining 1547.019 are controls.
+
+Good thing I have 5000 total, with 1585 positive and 3415 controls
+
+Making the power curves to see how n changes for different AUCs
+
+```{r}
+auc_targets <- seq(0.70, 0.95, by = 0.05)  # cycle through 0.70, 0.75, 0.80, 0.85, 0.90, 0.95
+delta_values <- c(0.05, 0.10, 0.15)         # Different CI widths I'm happy with
+
+# Create a grid of all combinations
+power_scenarios <- expand_grid(
+  AUC = auc_targets,
+  delta = delta_values
+)
+
+# Calculate sample size for each scenario, the same way as above
+power_scenarios_controls <- power_scenarios %>%
+  mutate(
+    sample_size = map2_dbl( #this function maps over two inputs which is fun and interesting
+      AUC, delta, #I have these two inputs so yay, they get mapped to .x and .y
+      ~ssize.auc.ci(
+        AUC = .x,
+        delta = .y,
+        sig.level = 0.05,
+        power = 0.80,
+        prev = 0.35
+      )$n1 #all of these results are just for the number of controls needed, 
+    )      #switch to n if I'm looking for just the number of positives needed
+  )        #did that below, and rejoined to get the necessary number of samples in all categories
+
+power_scenarios_positives <- power_scenarios %>%
+  mutate(
+    sample_size = map2_dbl(
+      AUC, delta,
+      ~ssize.auc.ci(
+        AUC = .x,
+        delta = .y,
+        sig.level = 0.05,
+        power = 0.80,
+        prev = 0.35
+      )$n #all of these results are just for the number of controls needed, 
+    )      #switch to n if I'm looking for just the number of positives needed
+  )
+
+print(power_scenarios_controls)
+print(power_scenarios_positives)
+
+as.data.frame(power_scenarios_controls)
+as.data.frame(power_scenarios_positives)
+nrow(power_scenarios_positives)
+nrow(power_scenarios_controls)
+
+rejoined_power_scenarios <- left_join(power_scenarios_positives, power_scenarios_controls, by = c("AUC", "delta"))
+rejoined_power_scenarios <- rejoined_power_scenarios %>%
+  rename(positives_n = sample_size.x, controls_n = sample_size.y) %>%
+  mutate(sample_size_total = positives_n + controls_n)
+max(rejoined_power_scenarios$sample_size_total)
+
+#whoops it's 800
+#still okay, we all good.
+```
+
+Everything above is just to calculate the sample sizes needed to achieve a good
+AUC, something hopefully closer to 0.9. It'll be wrapped up in a sentence like:
+
+Assuming a Bb prevalence of 0.35, we would require 280 observations to be able to detect an AUC of 0.70 (acceptable discrimination (cite Hosmer & Lemeshow), with a CI width of 0.05 (+/-0.25).  Given we have a sample of 5000, we anticipate having more than enough power to rule out an AUC at least 0.025 units below observed. For example, if we observe an AUC of 0.80, we will have enough precision to rule out an AUC of 0.775"
+
+^^^^^^^^^^
+
+Except probably "with 800 observations to detect an AUC of 0.90 discrimination (+/- whatever the delta is), given we have a sample of 5000, we anticipate having more than enough power to rule out an AUC at least 0.025 units below observed"
+
+^^^^^^^^^^
+
+Plot 'em!
+```{r}
+# plot showing relationships - had to ask AI for this particular graph
+power_scenarios %>%
+  ggplot(aes(x = AUC, y = sample_size, color = factor(delta), group = delta)) +
+  geom_point(size = 3) +
+  geom_line(linewidth = 1) +
+  scale_color_manual(
+    values = c("0.05" = "red", "0.10" = "green", "0.15" = "blue"),
+    name = "CI Width (delta)"
+  ) +
+  scale_y_continuous(
+    name = "Required Sample Size (Number of Ticks)",
+    labels = scales::comma
+  ) +
+  scale_x_continuous(
+    name = "Target AUC (Model Discrimination)",
+    breaks = auc_targets
+  ) +
+  geom_hline(yintercept = 500, linetype = "dashed", color = "gray50", 
+             linewidth = 1, alpha = 0.7) +
+  annotate("text", x = 0.72, y = 520, label = "500 ticks",
+           size = 3, color = "gray50") +
+  labs(
+    title = "Sample Size Requirements for Lyme Tick Prediction Model",
+    subtitle = paste("Prevalence =", round(0.35, 3), 
+                     "| Power = 0.80 | α = 0.05"),
+    caption = "Narrower CI (delta = 0.05) requires larger samples"
+  ) +
+  theme_minimal() +
+  theme(panel.grid = element_line(color = "gray90"))
+```
+
+the 35% prevalence rate is a rough estimation - I did the calculations of prevalence per
+year way back at the beginning of this, so eventually I'll pull the exact number.
+
+This puts the required n somewhere around 280 on the very highest end, and with
+the prevalance of ~35%, let's see about positive and negative numbers
+```{r}
+n_required <- 800
+prevalence <- 0.35
+
+n_positive <- n_required * prevalence
+n_negative <- n_required * (1 - prevalence)
+
+cat("Sample size: ", n_required, "\n")
+cat("Positive cases needed: ", round(n_positive), "\n")
+cat("Negative cases needed: ", round(n_negative), "\n")
+```
+
+##Power
+
+```{r}
+# With my actual sample size, what power do I have?
+my_n <- 5000
+prev <- 0.35
+
+# testing across AUC targets, don't want below .7
+auc_targets <- seq(0.70, 0.95, by = 0.05)
+
+# For each AUC, calculate the power I have with 5000 points -  what power gives us n = 5000?
+# no direct "power.auc" function, but we can use ssize.auc.ci() a bunch
+
+# using the formula:
+
+# for AUC=0.80, delta=0.10, we need n=280
+# delta ~= 0.10 * sqrt(280/5000)
+
+delta_original <- 0.10
+n_needed <- 800
+n_actual <- 5000
+
+#CI width (delta) that was achieved by taking the original confidence interval width defined by us, what we're comfortable
+#with, and multiplying it by the square root of the ratio of the ss needed as calculated to the n we have (5000)
+
+#this is actually a little off - the n_needed needs to be calculated by getting n and n1, then adding them
+
+#this is the confidence interval I can afford now that I have such a bigger sample size than we needed
+delta_achieved <- delta_original * sqrt(n_needed / n_actual)
+
+# just for pretty output
+cat("Original delta (n=800): ", delta_original, "\n")
+cat("Achieved delta (n=5000): ", round(delta_achieved, 4), "\n")
+```
+
+```{r}
+n_actual <- 5000
+n_required_for_80_power <- 800
+
+# since n_required gives 80% power, then n_actual gives approximately (roughly):
+power_ratio <- sqrt(n_actual / n_required_for_80_power)
+estimated_power <- pnorm(qnorm(0.80) * power_ratio)  # APPROXIMATE
+
+cat("Estimated power with n=5000: ", round(estimated_power, 4), "\n")
+```
+
+##tables
+descriptive
+```{r}
+FET_total_tables <- FET_total %>%
+  mutate(
+    test_result = case_when(
+      was_it_tested == 0 ~ "untested",
+      was_it_tested == 1 & was_it_positive == 1 ~ "positive",
+      was_it_tested == 1 & was_it_positive == 0 ~ "negative",
+      TRUE ~ NA_character_
+    ),
+    test_result = factor(test_result, levels = c("positive", "negative", "untested"))
+  )
+
+# Verify data loaded correctly
+dim(FET_total_tables)
+head(FET_total_tables)
+```
+
+
+TABLE 1: OVERALL CHARACTERISTICS
+
+```{r}
+# Find most common season
+most_common_season <- names(sort(table(FET_total_tables$season), decreasing = TRUE))[1]
+
+table1 <- tibble(
+  Characteristic = c(
+    "Total Observations",
+    "Ticks Tested",
+    "Ticks Untested",
+    "Result - Positive",
+    "Result - Negative",
+    "Date Range - First Collection",
+    "Date Range - Last Collection",
+    "Years Represented",
+    "Geographic Range - Min Latitude",
+    "Geographic Range - Max Latitude",
+    "Geographic Range - Min Longitude",
+    "Geographic Range - Max Longitude",
+    "Mean Temperature (°C)",
+    "Mean Humidity (%)",
+    "Mean Precipitation (mm)",
+    "Most Common Season"
+  ),
+  
+  Value = c(
+    nrow(FET_total_tables),
+    paste0(sum(FET_total_tables$was_it_tested == 1, na.rm = TRUE),
+           " (",
+           round(sum(FET_total_tables$was_it_tested == 1, na.rm = TRUE)/nrow(FET_total_tables)*100, 1),
+           "%)"),
+    paste0(sum(FET_total_tables$was_it_tested == 0, na.rm = TRUE),
+           " (",
+           round(sum(FET_total_tables$was_it_tested == 0, na.rm = TRUE)/nrow(FET_total_tables)*100, 1),
+           "%)"),
+    paste0(sum(FET_total_tables$was_it_positive == 1, na.rm = TRUE),
+           " (",
+           round(sum(FET_total_tables$was_it_positive == 1, na.rm = TRUE)/nrow(FET_total_tables)*100, 1),
+           "%)"),
+    paste0(sum(FET_total_tables$was_it_positive == 0, na.rm = TRUE),
+           " (",
+           round(sum(FET_total_tables$was_it_positive == 0, na.rm = TRUE)/nrow(FET_total_tables)*100, 1),
+           "%)"),
+    as.character(min(FET_total_tables$date, na.rm = TRUE)),
+    as.character(max(FET_total_tables$date, na.rm = TRUE)),
+    paste(min(FET_total_tables$collection_year, na.rm = TRUE), 
+          "to", 
+          max(FET_total_tables$collection_year, na.rm = TRUE)),
+    round(min(FET_total_tables$latitude, na.rm = TRUE), 4),
+    round(max(FET_total_tables$latitude, na.rm = TRUE), 4),
+    round(min(FET_total_tables$longitude, na.rm = TRUE), 4),
+    round(max(FET_total_tables$longitude, na.rm = TRUE), 4),
+    paste0(round(mean(FET_total_tables$temperature_mean, na.rm = TRUE), 2),
+           " ± ",
+           round(sd(FET_total_tables$temperature_mean, na.rm = TRUE), 2)),
+    paste0(round(mean(FET_total_tables$humidity_mean, na.rm = TRUE), 1),
+           " ± ",
+           round(sd(FET_total_tables$humidity_mean, na.rm = TRUE), 1)),
+    paste0(round(mean(FET_total_tables$precipitation_sum, na.rm = TRUE), 2),
+           " ± ",
+           round(sd(FET_total_tables$precipitation_sum, na.rm = TRUE), 2)),
+    most_common_season
+  )
+)
+
+print(table1)
+write_csv(table1, "Table1_Overall_Characteristics.csv")
+```
+
+
+TABLE 2: TEST RESULTS SUMMARY
+
+```{r}
+table2 <- FET_total_tables %>%
+  filter(!is.na(test_result)) %>%
+  group_by(test_result) %>%
+  summarise(
+    Count = n(),
+    Mean_Temp = mean(temperature_mean, na.rm = TRUE),
+    Mean_Humidity = mean(humidity_mean, na.rm = TRUE),
+    Mean_Precip = mean(precipitation_sum, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    Percentage = paste0(round(Count/nrow(FET_total_tables)*100, 1), "%"),
+    Mean_Temp = round(Mean_Temp, 2),
+    Mean_Humidity = round(Mean_Humidity, 1),
+    Mean_Precip = round(Mean_Precip, 2)
+  ) %>%
+  rename("Test Result" = test_result,
+         "N" = Count,
+         "%" = Percentage,
+         "Mean Temp (°C)" = Mean_Temp,
+         "Mean Humidity (%)" = Mean_Humidity,
+         "Mean Precip (mm)" = Mean_Precip)
+
+# Add total row
+table2_total <- tibble(
+  "Test Result" = "TOTAL",
+  N = nrow(FET_total_tables),
+  "%" = "100%",
+  "Mean Temp (°C)" = round(mean(FET_total_tables$temperature_mean, na.rm = TRUE), 2),
+  "Mean Humidity (%)" = round(mean(FET_total_tables$humidity_mean, na.rm = TRUE), 1),
+  "Mean Precip (mm)" = round(mean(FET_total_tables$precipitation_sum, na.rm = TRUE), 2)
+)
+
+table2 <- bind_rows(table2, table2_total)
+print(table2)
+write_csv(table2, "Table2_Test_Results_Summary.csv")
+```
+
+
+TABLE 3: DATA COMPLETENESS / MISSING DATA
+
+```{r}
+completeness <- tibble(
+  Variable = c(
+    "Temperature (mean)",
+    "Humidity (mean)",
+    "Precipitation (sum)",
+    "Latitude/Longitude",
+    "Season",
+    "All Environmental Variables Complete"
+  ),
+  Missing_Count = c(
+    sum(is.na(FET_total_tables$temperature_mean)),
+    sum(is.na(FET_total_tables$humidity_mean)),
+    sum(is.na(FET_total_tables$precipitation_sum)),
+    sum(is.na(FET_total_tables$latitude) | is.na(FET_total_tables$longitude)),
+    sum(is.na(FET_total_tables$season)),
+    sum(is.na(FET_total_tables$temperature_mean) | is.na(FET_total_tables$humidity_mean) | 
+        is.na(FET_total_tables$precipitation_sum))
+  ),
+  Complete_Count = c(
+    sum(!is.na(FET_total_tables$temperature_mean)),
+    sum(!is.na(FET_total_tables$humidity_mean)),
+    sum(!is.na(FET_total_tables$precipitation_sum)),
+    sum(!is.na(FET_total_tables$latitude) & !is.na(FET_total_tables$longitude)),
+    sum(!is.na(FET_total_tables$season)),
+    sum(!is.na(FET_total_tables$temperature_mean) & !is.na(FET_total_tables$humidity_mean) & 
+        !is.na(FET_total_tables$precipitation_sum))
+  )
+) %>%
+  mutate(
+    Percentage_Complete = paste0(
+      round(Complete_Count / nrow(FET_total_tables) * 100, 1), "%"
+    )
+  ) %>%
+  select(Variable, Complete_Count, Missing_Count, Percentage_Complete) %>%
+  rename("Variable" = Variable,
+         "Complete (N)" = Complete_Count,
+         "Missing (N)" = Missing_Count,
+         "% Complete" = Percentage_Complete)
+
+print(completeness)
+write_csv(completeness, "Table3_Data_Completeness.csv")
+```
+
+
+TABLE 4: GEOGRAPHIC DISTRIBUTION
+
+```{r}
+# Create NH geographic regions based on latitude
+FET_total_tables <- FET_total_tables %>%
+  mutate(
+    nh_region = case_when(
+      latitude >= 43.5 ~ "Northern NH",
+      latitude >= 43.0 & latitude < 43.5 ~ "Central NH",
+      latitude < 43.0 ~ "Southern NH",
+      TRUE ~ "Unknown"
+    )
+  )
+
+geographic_dist <- FET_total_tables %>%
+  filter(!is.na(nh_region)) %>%
+  group_by(nh_region) %>%
+  summarise(
+    Total_N = n(),
+    Tested_N = sum(was_it_tested == 1, na.rm = TRUE),
+    Positive_N = sum(was_it_positive == 1, na.rm = TRUE),
+    Negative_N = sum(was_it_tested == 1 & was_it_positive == 0, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    "Total %" = paste0(round(Total_N/nrow(FET_total_tables)*100, 1), "%"),
+    "Positive %" = paste0(
+      round(Positive_N / Tested_N * 100, 1), "%"
+    ),
+    "Negative %" = paste0(
+      round(Negative_N / Tested_N * 100, 1), "%"
+    )
+  ) %>%
+  select(nh_region, Total_N, `Total %`, Tested_N, Positive_N, `Positive %`, 
+         Negative_N, `Negative %`) %>%
+  rename("Region" = nh_region,
+         "Total (N)" = Total_N,
+         "Tested (N)" = Tested_N,
+         "Positive (N)" = Positive_N,
+         "Negative (N)" = Negative_N)
+
+print(geographic_dist)
+write_csv(geographic_dist, "Table4_Geographic_Distribution.csv")
+```
+
+
+TABLE 5: TEMPORAL DISTRIBUTION
+
+```{r}
+# Yearly distribution
+yearly_dist <- FET_total_tables %>%
+  group_by(collection_year) %>%
+  summarise(
+    Total_N = n(),
+    Tested_N = sum(was_it_tested == 1, na.rm = TRUE),
+    Positive_N = sum(was_it_positive == 1, na.rm = TRUE),
+    Negative_N = sum(was_it_tested == 1 & was_it_positive == 0, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    `Positive %` = paste0(
+      round(Positive_N / Tested_N * 100, 1), "%"
+    )
+  ) %>%
+  select(collection_year, Total_N, Tested_N, Positive_N, `Positive %`, Negative_N) %>%
+  rename("Year" = collection_year,
+         "Total (N)" = Total_N,
+         "Tested (N)" = Tested_N,
+         "Positive (N)" = Positive_N,
+         "Negative (N)" = Negative_N)
+
+cat("\n===== YEARLY DISTRIBUTION =====\n")
+print(yearly_dist)
+
+# Monthly distribution
+monthly_dist <- FET_total_tables %>%
+  group_by(collection_month) %>%
+  summarise(
+    Total_N = n(),
+    Tested_N = sum(was_it_tested == 1, na.rm = TRUE),
+    Positive_N = sum(was_it_positive == 1, na.rm = TRUE),
+    Negative_N = sum(was_it_tested == 1 & was_it_positive == 0, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    Month = month.name[collection_month],
+    `Positive %` = paste0(
+      round(Positive_N / Tested_N * 100, 1), "%"
+    )
+  ) %>%
+  select(Month, Total_N, Tested_N, Positive_N, `Positive %`, Negative_N) %>%
+  rename("Total (N)" = Total_N,
+         "Tested (N)" = Tested_N,
+         "Positive (N)" = Positive_N,
+         "Negative (N)" = Negative_N)
+
+cat("\n===== MONTHLY DISTRIBUTION =====\n")
+print(monthly_dist)
+
+# Seasonal distribution
+seasonal_dist <- FET_total_tables %>%
+  group_by(season) %>%
+  summarise(
+    Total_N = n(),
+    Tested_N = sum(was_it_tested == 1, na.rm = TRUE),
+    Positive_N = sum(was_it_positive == 1, na.rm = TRUE),
+    Negative_N = sum(was_it_tested == 1 & was_it_positive == 0, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    `Positive %` = paste0(
+      round(Positive_N / Tested_N * 100, 1), "%"
+    )
+  ) %>%
+  select(season, Total_N, Tested_N, Positive_N, `Positive %`, Negative_N) %>%
+  rename("Season" = season,
+         "Total (N)" = Total_N,
+         "Tested (N)" = Tested_N,
+         "Positive (N)" = Positive_N,
+         "Negative (N)" = Negative_N)
+
+cat("\n===== SEASONAL DISTRIBUTION =====\n")
+print(seasonal_dist)
+write_csv(seasonal_dist, "Table5C_Seasonal_Distribution.csv")
+```
+
+
+TABLE 6: QUALITY METRICS
+
+```{r}
+quality_metrics <- tibble(
+  Metric = c(
+    "Ticks with Complete Environmental Data",
+    "Mean Temperature Variation (SD)",
+    "Mean Humidity Variation (SD)",
+    "Mean Precipitation Variation (SD)",
+    "Collection Consistency Across Years (min-max)",
+    "Geographic Sampling Coverage (lat range)",
+    "Temporal Coverage (days)"
+  ),
+  Value = c(
+    paste0(
+      sum(!is.na(FET_total_tables$temperature_mean) & !is.na(FET_total_tables$humidity_mean) & 
+          !is.na(FET_total_tables$precipitation_sum)),
+      " (",
+      round(sum(!is.na(FET_total_tables$temperature_mean) & !is.na(FET_total_tables$humidity_mean) & 
+                !is.na(FET_total_tables$precipitation_sum)) / nrow(FET_total_tables) * 100, 1),
+      "%)"
+    ),
+    round(sd(FET_total_tables$temperature_mean, na.rm = TRUE), 2),
+    round(sd(FET_total_tables$humidity_mean, na.rm = TRUE), 1),
+    round(sd(FET_total_tables$precipitation_sum, na.rm = TRUE), 2),
+    paste0(
+      min(table(FET_total_tables$collection_year)),
+      " to ",
+      max(table(FET_total_tables$collection_year)),
+      " ticks/year"
+    ),
+    paste0(
+      round(max(FET_total_tables$latitude, na.rm = TRUE) - min(FET_total_tables$latitude, na.rm = TRUE), 2),
+      " degrees"
+    ),
+    as.numeric(max(FET_total_tables$date, na.rm = TRUE) - min(FET_total_tables$date, na.rm = TRUE))
+  )
+)
+
+print(quality_metrics)
+write_csv(quality_metrics, "Table6_Quality_Metrics.csv")
+```
+
+
+TABLE 7: ENVIRONMENTAL SUMMARY BY RESULT AND SEASON
+
+```{r}
+environmental_summary <- FET_total_tables %>%
+  filter(was_it_tested == 1) %>%
+  group_by(test_result, season) %>%
+  summarise(
+    N = n(),
+    Mean_Temp = mean(temperature_mean, na.rm = TRUE),
+    SD_Temp = sd(temperature_mean, na.rm = TRUE),
+    Mean_Humidity = mean(humidity_mean, na.rm = TRUE),
+    SD_Humidity = sd(humidity_mean, na.rm = TRUE),
+    Mean_Precip = mean(precipitation_sum, na.rm = TRUE),
+    SD_Precip = sd(precipitation_sum, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    Mean_Temp = round(Mean_Temp, 2),
+    SD_Temp = round(SD_Temp, 2),
+    Mean_Humidity = round(Mean_Humidity, 1),
+    SD_Humidity = round(SD_Humidity, 1),
+    Mean_Precip = round(Mean_Precip, 2),
+    SD_Precip = round(SD_Precip, 2)
+  ) %>%
+  rename(
+    "Result" = test_result,
+    "Season" = season,
+    "Mean Temp (°C)" = Mean_Temp,
+    "SD Temp" = SD_Temp,
+    "Mean Humidity (%)" = Mean_Humidity,
+    "SD Humidity" = SD_Humidity,
+    "Mean Precip (mm)" = Mean_Precip,
+    "SD Precip" = SD_Precip
+  )
+
+print(environmental_summary)
+write_csv(environmental_summary, "Table7_Environmental_Summary.csv")
+```
+
+
+QUICK SUMMARY
+
+```{r}
+cat("=============== TICK DATA SUMMARY ===============\n\n")
+cat("Total observations:", nrow(FET_total_tables), "\n")
+cat("Ticks tested:", sum(FET_total_tables$was_it_tested == 1, na.rm = TRUE), "\n")
+cat("Ticks untested:", sum(FET_total_tables$was_it_tested == 0, na.rm = TRUE), "\n\n")
+cat("Results among tested ticks:\n")
+cat("  Positive:", sum(FET_total_tables$was_it_positive == 1, na.rm = TRUE), 
+    "(",
+    round(sum(FET_total_tables$was_it_positive == 1, na.rm = TRUE)/sum(FET_total_tables$was_it_tested == 1, na.rm = TRUE)*100, 1),
+    "%)\n")
+cat("  Negative:", sum(FET_total_tables$was_it_tested == 1 & FET_total_tables$was_it_positive == 0, na.rm = TRUE),
+    "(",
+    round(sum(FET_total_tables$was_it_tested == 1 & FET_total_tables$was_it_positive == 0, na.rm = TRUE)/sum(FET_total_tables$was_it_tested == 1, na.rm = TRUE)*100, 1),
+    "%)\n\n")
+cat("Data collection period:", 
+    as.character(min(FET_total_tables$date, na.rm = TRUE)), 
+    "to", 
+    as.character(max(FET_total_tables$date, na.rm = TRUE)), "\n\n")
+cat("Environmental variables:\n")
+cat("  Mean temperature =", round(mean(FET_total_tables$temperature_mean, na.rm = TRUE), 2), "°C\n")
+cat("  Mean humidity =", round(mean(FET_total_tables$humidity_mean, na.rm = TRUE), 1), "%\n")
+cat("  Mean precipitation =", round(mean(FET_total_tables$precipitation_sum, na.rm = TRUE), 2), "mm\n")
+cat("================================================\n")
+```
+
+
+
+
+#no NDVI models
+
+I'm bored, so we're going to make a logistic regression model with just the 
+weather, location, and date data we have while we wait for NASA to send me
+NDVI data.
+
+##logistic regression
+```{r}
+set.seed(108)
+
+#split 80% 20%
+sample <- sample(c(TRUE, FALSE), nrow(FET_total), replace = TRUE, prob = c(0.8, 0.2))
+train <- FET_total[sample, ]
+test <- FET_total[!sample, ]
+
+model1 <- glm(was_it_positive ~ collection_month + latitude + longitude + temperature_mean + temperature_max + temperature_min + humidity_mean + precipitation_sum + rain_sum + snowfall_sum + precipitation_hours + season + month_name, family = binomial, data = train)
+summary(model1)
+```
+
+Power calc using MKpower for AUC estimations - Monte Carlo methods!
+
+(randomly selecting a different group from the full sample population and taking
+the averages of each of those groups eveyr time to get something representative
+of the group we're looking to generalize to)
+
+## Random Forest model
+```{r}
+library(randomForest)
+
+model2 <- randomForest(
+  was_it_positive ~ .,          # Predict was_it_positive using all other variables
+  data = train, 
+  ntree = 500,         # Number of trees to grow
+  importance = TRUE    # Calculate variable importance
+)
+model2
+
+sqrt(model2$mse[which.min(model2$mse)])
+#0.463 is average difference between predicted and actual value for was_it_positive
+#given that's a range of 0-1 that's not great
+
+plot(model2)
+varImpPlot(model2)
+```
+
+lasso would be the next one to try
+- lot of predictors
+- jordyn's was also prediction
+- glmnet()
+- weighting via lasso
+
+# NDVI Models!
+
+Let's get this party started
+
+```{r}
+# Create numerical predictor matrix and outcome vector
+x_vars <- model.matrix(was_it_positive ~ ., data = FET_final)[, -1]
+y_var <- FET_final$was_it_positive
+
+# Define lambda sequence
+lambda_seq <- 10^seq(2, -2, by = -0.1)
+
+# Split data into training and test sets
+set.seed(1023)
+train <- sample(seq_len(nrow(x_vars)), floor(nrow(x_vars) / 2))
+test <- setdiff(seq_len(nrow(x_vars)), train)
+
+# Cross-validation on training data only
+cv_output <- cv.glmnet(
+  x_vars[train, , drop = FALSE],
+  y_var[train],
+  alpha = 1,
+  lambda = lambda_seq,
+  nfolds = 5,
+  family = "binomial"
+)
+
+best_lambda <- cv_output$lambda.min
+best_lambda
+
+# Fit the LASSO model at the selected lambda
+lasso_best <- glmnet(
+  x_vars[train, , drop = FALSE],
+  y_var[train],
+  alpha = 1,
+  lambda = best_lambda
+)
+
+# Predict on the held-out test set
+predictions <- predict(
+  lasso_best,
+  s = best_lambda,
+  newx = x_vars[test, , drop = FALSE]
+)
+
+# Compare observed and predicted values
+final <- data.frame(
+  actual = y_var[test],
+  predicted = as.numeric(predictions)
+)
+
+final
+
+#this is some assessment, right now saying if model says >50% positive, model says positive. If model <50% prob, model says negative
+final$predicted_class <- ifelse(final$predicted >= 0.5, 1, 0)
+
+mean(final$actual == final$predicted_class, na.rm = TRUE)
+```
+
+On average, model classifies 83.92% of predictions correctly! That's not terrible.
+
+```{r}
+# Confusion matrix
+table(
+  Actual = final$actual,
+  Predicted = final$predicted_class
+)
+
+# Accuracy
+mean(final$actual == final$predicted_class, na.rm = TRUE)
+
+# Sensitivity: proportion of actual positives correctly identified
+mean(final$predicted_class[final$actual == 1] == 1, na.rm = TRUE)
+
+# Specificity: proportion of actual negatives correctly identified
+mean(final$predicted_class[final$actual == 0] == 0, na.rm = TRUE)
+
+# Brier score: lower is better (0 is perfect)
+mean((final$actual - final$predicted)^2, na.rm = TRUE)
+```
+
+Sensitivity of 57.41% :(
+
+Specificity is wonderful, but I'd almost rather have lower specificity and have 
+higher sensitivity.
+
+Probably figure this out.
+
+

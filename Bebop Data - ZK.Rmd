@@ -263,6 +263,12 @@ FET_ne <- subset(
   latitude  >= 41.0  & latitude  <= 47.5     #the NE states, can be expanded
 )
 
+FET_new <- subset(
+  FET,
+  longitude >= -104 & longitude <= -66.9 &  #these coords include all of
+  latitude  >= 40  & latitude  <= 47.5    #the NE + MW states, can be expanded
+)
+
 #making a map of coord distribution on just the ne_states
 
 states_map <- map_data("state") #built-in US state border coordinates for 
@@ -272,6 +278,19 @@ ne_states <- subset(            #picking just the NE states
   region %in% c(
     "massachusetts", "maine", "vermont", "new hampshire", "rhode island", 
     "connecticut"
+  )
+)
+
+######### HERE ###########
+
+
+new_states <- subset(            #picking just the NE + MW states
+  states_map,
+  region %in% c(
+    "massachusetts", "maine", "vermont", "new hampshire", "rhode island", 
+    "connecticut", "wisconsin", "minnesota", "iowa", "indiana", "illinois",
+    "missouri", "kentucky", "west virginia", "virginia", "delaware", "pennsylvania",
+    "new york", "michigan", "ohio", "maryland", "new jersey"
   )
 )
 
@@ -294,6 +313,27 @@ all_time_NE <- ggplot() +
     title = "Dist. in New England (All Time)"
   )
 all_time_NE
+
+
+all_time_NEW <- ggplot() +
+  geom_polygon(                             #geom_polygon, weird state shapes
+    data = new_states,                       #need state shape data from maps
+    aes(x = long, y = lat, group = group),  #ne_states has these columns
+    fill = "grey25",                        #color of states
+    color = "white"                         #color of state borders
+  ) +
+  geom_point(                               #now plot collection locations
+    data = FET_new,
+    aes(x = longitude, y = latitude, color = factor(tick_infection)),
+    alpha = 0.5,
+    size = 1.5
+  ) + 
+  coord_fixed(1.3) +   #corrects aspect ratio, looks squished otherwise
+  labs(
+    color = "Positive Tests",
+    title = "Dist. in New England + MW (All Time)"
+  )
+all_time_NEW
 ```
 
 ##location visual
@@ -315,12 +355,12 @@ legend("topright", legend = c("Infected", "Not infected"),
 source("graph_NE_year.R") #wrote a function to generate a graph for a 
                           #particular year that would be similar to all_time_NE
 
-#graph_NE_year(FET, 2017)
-#graph_NE_year(FET, 2018)
-#graph_NE_year(FET, 2019)
-#graph_NE_year(FET, 2020)
-#graph_NE_year(FET, 2021)
-#graph_NE_year(FET, 2022)
+graph_NE_year(FET, 2017)
+graph_NE_year(FET, 2018)
+graph_NE_year(FET, 2019)
+graph_NE_year(FET, 2020)
+graph_NE_year(FET, 2021)
+graph_NE_year(FET, 2022)
 graph_NE_year(FET, 2023)
 ```
 

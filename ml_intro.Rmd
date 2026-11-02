@@ -2,7 +2,9 @@
 title: "ml_intro"
 author: "Zo Kupelian"
 date: "2026-08-31"
-output: pdf_document
+output:
+  html_document:
+    df_print: paged
 ---
 
 #Option 1
@@ -218,6 +220,48 @@ They'll make for some interesting outliers.
 
 I'll test just using latitude and longitude for now, but I'll set up weather pulls from an API later. Also figure out a way to include date, with later/sooner as the options
 
+##exp NE
+```{r}
+#sorting just our NE data
+
+US_map <- map_data("state")
+ne_states <- subset(            #picking just the NE states
+  states_map,
+  region %in% c(
+    "massachusetts"
+  )
+)
+us_ticks <- data.frame(lon = as.numeric(c(app_data$longitude)), lat = as.numeric(c(app_data$latitude)))
+
+us_ticks <- subset(
+  us_ticks,
+  lon >= -73.7 & lon <= -66.9 &  #these coords include all of
+  lat  >= 41.0  & lat  <= 47.5     #the NE states, can be expanded
+)
+us_ticks
+
+all_time_NE <- ggplot() +
+  geom_polygon(                             #geom_polygon, weird state shapes
+    data = ne_states,                       #need state shape data from maps
+    aes(x = long, y = lat, group = group),  #ne_states has these columns
+    fill = "grey25",                        #color of states
+    color = "white"                         #color of state borders
+  ) +
+  geom_point(                               #now plot collection locations
+    data = us_ticks,
+    aes(x = lon, y = lat, color = "blue"),
+    alpha = 0.5,
+    size = 1.5
+  ) + 
+  coord_fixed(1.3) +   #corrects aspect ratio, looks squished otherwise
+  labs(
+    title = "Dist. in New England (All Time)"
+  )
+all_time_NE
+```
+
+All of the NE data is in MA, which isn't super surprising.
+
 ##data cleaning
 ```{r}
 #invalids are supposed to be such a small percentage of the dataset in the future that removing them shouldn't impact the model
@@ -403,7 +447,7 @@ app_data_spatio <- app_data_clean %>%
   select(created_at_utc, latitude, longitude, result, readable, parsed_result, parsed_confidence) %>%
   arrange(created_at_utc) %>% #arrange in order of collection date
   mutate(
-    # Temporal features
+    # Temporal features, collected from the created_at_utc date/time variable
     day_of_year = yday(created_at_utc),
     month = month(created_at_utc),
     week_of_year = week(created_at_utc),
@@ -432,12 +476,15 @@ train_coord_index <- createDataPartition(app_data_spatio$day_of_year, p = 0.8, l
 train_coord_data <- app_data_spatio[train_coord_index, ] %>%
   na.omit()  # Remove any row with ANY NA value
 
-test_coord_data <- app_data_spatio[-train_coord_index, ] %>%
+test_coord_data <- app_data_spatio[-train_coord_index, ] %>% # everything that isn't in the train_coord index becomes the test data
   na.omit()
 
 # Check how many rows remain
 cat("Training rows:", nrow(train_coord_data), "\n")
 cat("Testing rows:", nrow(test_coord_data), "\n")
+
+#this isn't a lot at the moment, but I'll supplement with more data when it comes
+#through, or when I make my own stand-in dummy datasets for now.
 
 # Lat model
 lat_model <- train(
@@ -708,8 +755,6 @@ Notes for the next iteration:
 - Limit mode training and testing data to coordinates within lat[24.37, 47] and lon[125, 70]
 - Link weather API to pull humidity, temperature, and precipitation data for each day/point
 - Ensure the lat/lon change calculations are only within the U.S.
-- 
-
-
+- Bootstrap the data I'm missing, because I'm not sure the current data is representative. Set a normal dist. around NE?
 
 
