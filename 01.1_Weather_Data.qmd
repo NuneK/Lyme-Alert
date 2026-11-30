@@ -1,0 +1,69 @@
+---
+title: "01.1_Weather_Data"
+author: Zo Kupelian
+format: pdf
+editor: visual
+---
+
+Run 01_Data_Management.qmd before this
+
+```{r}
+pacman::p_load(
+  tidyverse,
+  dplyr,
+  httr2,
+  tibble,
+  here,
+  tictoc
+)
+```
+
+```{r}
+FET_clean <- read_csv("FET_clean.csv")
+
+weather_keys <- FET_clean %>%
+  distinct(latitude, longitude, date) 
+
+#makes that dataframe into a list
+weather_list <- vector("list", nrow(weather_keys))
+
+#load in my custom function scrape_weather
+source(here("scrape_weather.R"))
+```
+
+!!!!! This next chunk takes forever !!!!!
+
+```{r}
+#----------------------------------------------------------------------
+for (i in seq_len(nrow(weather_keys))) {
+
+  if (i %% 100 == 0) {
+    message("Completed ", i, " of ", nrow(weather_keys), " weather requests")
+  }
+#----------------------------------------------------------------------
+#everything in the above chunk is a sanity check
+#this stuff needs optimizing, basically here to tell me how long below takes
+  
+  weather_list[[i]] <- scrape_weather(
+    latitude = weather_keys$latitude[i],
+    longitude = weather_keys$longitude[i],
+    date = weather_keys$date[i]
+  )
+
+  Sys.sleep(0.2)   #to avoid hammering the API, this is the bottleneck
+}
+weather_df <- dplyr::bind_rows(weather_list)
+head(weather_df)
+
+#this is returning everything as a list, so I need to unlist it
+weather_df <- weather_df %>%
+  mutate(across(
+    where(is.list),
+    ~ unlist(.x)
+  ))
+head(weather_df)
+
+write.csv(weather_df, "weather_df.csv")
+```
+
+#Run the rest of 01_Data_Management to continue.

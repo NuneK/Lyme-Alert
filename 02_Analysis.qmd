@@ -1,0 +1,361 @@
+---
+title: "02_Analysis"
+author: Zo Kupelian
+format: pdf
+editor: visual
+---
+
+Run 01_Data_Management.qmd, 01.1_Weather_Data.qmd, and 01.2_Data_Management_contd before running this
+
+The following code will develop descriptive tables concerning the relevant 
+covariables to the outcome of positive ticks, including but not limited to
+tick collection location data, weather at the collection site on the collection
+day, and normalized difference vegetation index (NDVI) scores. 
+
+Tick collection occurred from 2017 to 2023, and was recorded throughout the 
+year as ticks and their results were added to the database.
+
+```{r, warning = FALSE}
+pacman::p_load(
+  tidyverse,
+  dplyr,
+  knitr
+)
+```
+
+#load in and wrangle data a little
+```{r}
+#load in the data
+FET_final <- read.csv("FET_final.csv")
+
+#categorical variables to factors
+FET_final <- FET_final %>%
+  mutate(
+    month_name = factor(month_name),
+    season = factor(season)
+  )
+```
+
+Establishing clusters
+
+```{r}
+#create cluster variable based on where/when the ticks were collected
+FET_final <- FET_final %>%
+  group_by(collection_date, latitude, longitude) %>%
+  mutate(cluster = cur_group_id()) %>%
+  ungroup()
+
+length(unique(FET_final$cluster))
+
+single_tick_clusters <- FET_final %>%
+  group_by(cluster) %>%
+  summarize(count = n(), .groups = 'drop') %>%
+  filter(count == 1)
+
+multiple_tick_clusters <- FET_final %>%
+  group_by(cluster) %>%
+  summarize(count = n(), .groups = 'drop') %>%
+  filter(count > 1)
+
+single_tick_clusters
+multiple_tick_clusters
+```
+4,095 single tick collections, remaining 905 ticks were collected alongside at
+least one other tick, indicating dragging, not mailed in.
+
+Going to make it so that we're only using the single tick collection ones
+
+# only singles
+```{r}
+FET_single <- FET_final %>%
+  filter(cluster %in% single_tick_clusters$cluster)
+```
+
+```{r}
+FET_single_tables <- FET_single %>%
+  mutate(
+    test_result = case_when(
+      was_it_positive == 1 ~ "positive",
+      was_it_positive == 0 ~ "negative",
+      TRUE ~ NA_character_
+      ),
+    test_result = factor(test_result, levels = c("positive", "negative"))
+    )
+
+#verify data loaded correctly
+
+dim(FET_single_tables)
+head(FET_single_tables)
+
+```
+
+#1, overall
+
+```{r}
+total_positive <- sum(FET_single_tables$was_it_positive == 1, na.rm = TRUE)
+total_negative <- sum(FET_single_tables$was_it_positive == 0, na.rm = TRUE)
+total_tested <- total_positive + total_negative
+
+#most common season
+most_common_season <- names(sort(table(FET_single_tables$season), decreasing = TRUE))[1]
+
+table1 <- tibble(
+  Characteristic = c(
+    "Total Observations",
+    "Result - Positive",
+    "Result - Negative",
+    "Southernmost Collection Point",
+    "Northernmost Collection Point",
+    "Westernmost Collection Point",
+    "Easternmost Collection Point",
+    "Mean Temperature (Celsius)",
+    "Mean Humidity (%)",
+    "Mean Precipitation (mm)",
+    "Most Common Season"
+  ),
+  
+  Value = c(
+    nrow(FET_single_tables),
+    paste0(total_positive,
+           " (",
+           round(total_positive / nrow(FET_single_tables) * 100, 1),
+           "%)"),
+    paste0(total_negative,
+           " (",
+           round(total_negative / nrow(FET_single_tables) * 100, 1),
+           "%)"),
+    round(min(FET_single_tables$latitude, na.rm = TRUE), 4),
+    round(max(FET_single_tables$latitude, na.rm = TRUE), 4),
+    round(min(FET_single_tables$longitude, na.rm = TRUE), 4),
+    round(max(FET_single_tables$longitude, na.rm = TRUE), 4),
+    paste0(round(mean(FET_single_tables$temperature_mean, na.rm = TRUE), 2),
+           " ± ",
+           round(sd(FET_single_tables$temperature_mean, na.rm = TRUE), 2)),
+    paste0(round(mean(FET_single_tables$humidity_mean, na.rm = TRUE), 1),
+           " ± ",
+           round(sd(FET_single_tables$humidity_mean, na.rm = TRUE), 1)),
+    paste0(round(mean(FET_single_tables$precipitation_sum, na.rm = TRUE), 2),
+           " ± ",
+           round(sd(FET_single_tables$precipitation_sum, na.rm = TRUE), 2)),
+    most_common_season
+  )
+)
+
+kable(table1, format = "latex", booktabs = TRUE)
+write_csv(table1, "Table1_Overall_Characteristics.csv")
+```
+
+#2, test results (univariable)
+
+```{r}
+#this should be 5000 now, but in case we get more data in the future
+total_tested_count <- sum(FET_single_tables$was_it_positive == 1, na.rm = TRUE) + 
+                      sum(FET_single_tables$was_it_positive == 0, na.rm = TRUE)
+
+table2 <- FET_single_tables %>%
+  group_by(test_result) %>%
+  summarise(
+    Count = n(),
+    Mean_Temp = mean(temperature_mean, na.rm = TRUE),
+    Mean_Humidity = mean(humidity_mean, na.rm = TRUE),
+    Mean_Precip = mean(precipitation_sum, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    Percentage = paste0(round(Count / total_tested_count * 100, 1), "%"),
+    Mean_Temp = round(Mean_Temp, 2),
+    Mean_Humidity = round(Mean_Humidity, 1),
+    Mean_Precip = round(Mean_Precip, 2)
+  ) %>%
+  rename("Test Result" = test_result,
+         "N" = Count,
+         "%" = Percentage,
+         "Mean Temp (Celsius)" = Mean_Temp,
+         "Mean Humidity (%)" = Mean_Humidity,
+         "Mean Precip (mm)" = Mean_Precip)
+
+table2_total <- tibble(
+  "Test Result" = "TOTAL",
+  N = total_tested_count,
+  "%" = "100.0%",
+  "Mean Temp (Celsius)" = round(mean(FET_single_tables$temperature_mean, na.rm = TRUE), 2),
+  "Mean Humidity (%)" = round(mean(FET_single_tables$humidity_mean, na.rm = TRUE), 1),
+  "Mean Precip (mm)" = round(mean(FET_single_tables$precipitation_sum, na.rm = TRUE), 2)
+)
+
+table2 <- bind_rows(table2, table2_total)
+kable(table2, format = "latex", booktabs = TRUE)
+write_csv(table2, "Table2_Test_Results_Summary.csv")
+```
+
+#3, geographic dist (univariable and bivariable)
+
+```{r}
+#NH geographic regions based on latitude, divided by latitude instead of quads
+#bc of shape of NH
+
+FET_single_tables <- FET_single_tables %>%
+  mutate(
+    nh_region = case_when(
+      latitude >= 43.5 ~ "Northern NH",
+      latitude >= 43.0 & latitude < 43.5 ~ "Central NH",
+      latitude < 43.0 ~ "Southern NH",
+      TRUE ~ "Unknown"
+    )
+  )
+
+geographic_dist <- FET_single_tables %>%
+  filter(!is.na(nh_region)) %>%
+  group_by(nh_region) %>%
+  summarise(
+    Total_N = n(),
+    Positive_N = sum(was_it_positive == 1, na.rm = TRUE),
+    Negative_N = sum(was_it_positive == 0, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    #define tested count as sum of positive and negative
+    Tested_N = Positive_N + Negative_N,
+    Total_Pct = paste0(round(Total_N / nrow(FET_single_tables) * 100, 1), "%"),
+    Positive_Pct = paste0(
+      round(Positive_N / Tested_N * 100, 1), "%"
+    ),
+    Negative_Pct = paste0(
+      round(Negative_N / Tested_N * 100, 1), "%"
+    )
+  ) %>%
+  dplyr::select(nh_region, Total_N, Total_Pct, Tested_N, Positive_N, Positive_Pct, 
+         Negative_N, Negative_Pct) %>%
+  rename("Region" = nh_region,
+         "Total (N)" = Total_N,
+         "Total %" = Total_Pct,
+         "Tested (N)" = Tested_N,
+         "Positive (N)" = Positive_N,
+         "Positive %" = Positive_Pct,
+         "Negative (N)" = Negative_N,
+         "Negative %" = Negative_Pct)
+
+kable(geographic_dist, format = "latex", booktabs = TRUE)
+write_csv(geographic_dist, "Table3_Geographic_Distribution.csv")
+```
+
+# 4, time
+
+##yearly dist
+
+```{r}
+yearly_dist <- FET_single_tables %>%
+  group_by(collection_year) %>%
+  summarise(
+    Total_N = n(),
+    Positive_N = sum(was_it_positive == 1, na.rm = TRUE),
+    Negative_N = sum(was_it_positive == 0, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    Positive_Pct = paste0(
+      round(Positive_N / Total_N * 100, 1), "%"
+    )
+  ) %>%
+  dplyr::select(collection_year, Total_N, Positive_N, Positive_Pct) %>%
+  rename("Year" = collection_year,
+         "Total (N)" = Total_N,
+         "Positive (N)" = Positive_N,
+         "Positive %" = Positive_Pct)
+
+kable(yearly_dist, format = "latex", booktabs = TRUE)
+write_csv(yearly_dist, "Table4A_Yearly_Distribution.csv")
+```
+
+##monthly dist
+
+```{r}
+monthly_dist <- FET_single_tables %>%
+  group_by(collection_month) %>%
+  summarise(
+    Total_N = n(),
+    Positive_N = sum(was_it_positive == 1, na.rm = TRUE),
+    Negative_N = sum(was_it_positive == 0, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    Month = month.name[collection_month],
+    Positive_Pct = paste0(
+      round(Positive_N / Total_N * 100, 1), "%"
+    )
+  ) %>%
+  dplyr::select(Month, Total_N, Positive_N, Positive_Pct, Negative_N) %>%
+  rename("Total (N)" = Total_N,
+         "Positive (N)" = Positive_N,
+         "Positive %" = Positive_Pct,
+         "Negative (N)" = Negative_N)
+
+kable(monthly_dist, format = "latex", booktabs = TRUE)
+write_csv(monthly_dist, "Table4B_Monthly_Distribution.csv")
+```
+
+##seasonal dist
+
+```{r}
+seasonal_dist <- FET_single_tables %>%
+  mutate(season = factor(season, levels = c("spring", "summer", "autumn", "winter"))) %>%
+  group_by(season) %>%
+  summarise(
+    Total_N = n(),
+    Positive_N = sum(was_it_positive == 1, na.rm = TRUE),
+    Negative_N = sum(was_it_positive == 0, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    Positive_Pct = paste0(
+      round(Positive_N / Total_N * 100, 1), "%"
+    )
+  ) %>%
+  dplyr::select(season, Total_N, Positive_N, Positive_Pct, Negative_N) %>%
+  rename("Season" = season,
+         "Total (N)" = Total_N,
+         "Positive (N)" = Positive_N,
+         "Positive %" = Positive_Pct,
+         "Negative (N)" = Negative_N)
+
+kable(seasonal_dist, format = "latex", booktabs = TRUE)
+write_csv(seasonal_dist, "Table4C_Seasonal_Distribution.csv")
+```
+
+#5, result, season, weather
+
+```{r}
+environmental_summary <- FET_single_tables %>%
+  filter(!is.na(test_result), !is.na(season)) %>%
+  group_by(test_result, season) %>%
+  summarise(
+    N = n(),
+    Mean_Temp = mean(temperature_mean, na.rm = TRUE),
+    Mean_Humidity = mean(humidity_mean, na.rm = TRUE),
+    Mean_Precip = mean(precipitation_sum, na.rm = TRUE),
+    Mean_NDVI = mean(NDVI_score, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    Mean_Temp = round(Mean_Temp, 2),
+    Mean_Humidity = round(Mean_Humidity, 1),
+    Mean_Precip = round(Mean_Precip, 2),
+    Mean_NDVI = round(Mean_NDVI, 2)
+  ) %>%
+  rename(
+    "Result" = test_result,
+    "Season" = season,
+    "N" = N,
+    "Mean Temp (C)" = Mean_Temp,
+    "Mean Humidity (%)" = Mean_Humidity,
+    "Mean Precip (mm)" = Mean_Precip,
+    "Mean NDVI" = Mean_NDVI,
+  )
+
+kable(environmental_summary, format = "latex", booktabs = TRUE)
+write_csv(environmental_summary, "Table5_Environmental_Summary_By_Result_Season.csv")
+```
+
+
+We see NAs for January's positive and negative SDs because there are exactly 1 positive and 1 negative result for January across all 2017-2023.
+

@@ -187,7 +187,7 @@ annual_summary <- FET_ne %>%
     .groups = "drop"
   ) 
 
-#also want standard error and CIs here
+#also want standard error and CIs here bc why not
 annual_summary <- annual_summary %>%
   mutate(
     prevalence = positive / tested,
@@ -1297,6 +1297,8 @@ lasso would be the next one to try
 Let's get this party started
 
 ```{r}
+FET_final <- read.csv("FET_final.csv")
+
 # Create numerical predictor matrix and outcome vector
 x_vars <- model.matrix(was_it_positive ~ ., data = FET_final)[, -1]
 y_var <- FET_final$was_it_positive
@@ -1374,6 +1376,8 @@ mean((final$actual - final$predicted)^2, na.rm = TRUE)
 ```
 
 Sensitivity of 57.41% :(
+
+Not anymore??
 
 Specificity is wonderful, but I'd almost rather have lower specificity and have 
 higher sensitivity.

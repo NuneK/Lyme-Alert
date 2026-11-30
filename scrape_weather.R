@@ -29,7 +29,7 @@ scrape_weather <- function(latitude, longitude, date) {
   
   dat <- resp_body_json(response)
   
-  # KEY FIX: Extract the first (and only) element from each vector using [[1]]
+  #extract the first (and only) element from each vector using [[1]]
   tibble(
     latitude = latitude,
     longitude = longitude,

@@ -1,0 +1,378 @@
+---
+title: "temp 02.11"
+author: "Zo Kupelian"
+date: "2026-11-17"
+output: pdf_document
+---
+
+# libraries
+```{r, warning = FALSE}
+pacman::p_load(
+  glmnet,
+  dplyr,
+  tidyverse,
+  glmnet,
+  MASS         #for negative binomial (glm.nb) which is new and exciting
+)
+```
+
+
+# Load and look at data
+```{r}
+FET_final <- read.csv("FET_final.csv")
+head(FET_final)
+
+table(FET_final$was_it_positive)
+prop.table(table(FET_final$was_it_positive)) #just proportions of positivity
+```
+
+# Define the columns we are and are not using for predictors
+```{r}
+#get rid of the columns in FET_final that can't be used as predictors
+exclude_cols <- c(
+                  "FET_row_id",         #just a row ID
+                  "collection_date",    #raw date - we use day/month/year instead
+                  "satellite_date"     #not relevant to actual ticks
+                  )         
+
+#looking at the columns we are actually using to make sure everything went fine
+predictor_cols <- colnames(FET_final)[!(colnames(FET_final) %in% exclude_cols)] 
+predictor_cols #just the columns that aren't the exclude_cols
+```
+
+What I need to do:
+
+1. Split the data 80%-20%
+2. Train a poisson model with the train data
+  a. Calculate lambda?
+  b. GOF tests?
+3. Validate how well it performs on the test data
+
+# Make month and season into factors, and filter the sets with exclude_cols
+```{r}
+FET_final$month_name <- factor(FET_final$month_name)
+FET_final$season <- factor(FET_final$season)
+
+head(FET_final)
+
+set.seed(1116)
+
+# split 80% and 20% train and test, respectively
+n_total <- nrow(FET_final)
+n_train <- n_total*0.8
+n_test <- n_total - n_train
+
+train_indices <- sample(x = 1:n_total, size = n_train, replace = FALSE)
+
+# name the splits
+train_data <- FET_final[train_indices, ]
+test_data <- FET_final[-train_indices, ]
+
+# Remove the excluded columns from both train and test
+train_set <- train_data[, !(names(train_data) %in% exclude_cols)]
+test_set <- test_data[, !(names(test_data) %in% exclude_cols)]
+
+# just outcomes
+train_outcome <- train_data$was_it_positive
+test_outcome <- test_data$was_it_positive
+```
+
+# yes LASSO poisson model
+
+For LASSO selection, we need a numerical matrix version of the data frame
+
+The first time through, I'm going to exclude season and month name entirely
+```{r}
+predictors_train <- model.matrix(
+  ~ collection_month + collection_year + latitude + longitude +
+    temperature_mean + temperature_max + temperature_min + humidity_mean + 
+    precipitation_sum + rain_sum + snowfall_sum + precipitation_hours +
+    NDVI_score - 1, # the -1 takes away the intercept
+  data = train_set
+)
+outcome_train <- train_set$was_it_positive
+
+cv_lasso <- cv.glmnet(
+  x = predictors_train,
+  y = outcome_train,
+  family = "poisson",
+  alpha = 1,  # alpha = 1 means LASSO, adjust this since this is only giving us
+              # 4 predictors at the end of the day, and we start with 18
+  nfolds = 10  # 10-fold cross-validation
+)
+plot(cv_lasso)
+```
+
+```{r}
+lambda_min <- cv_lasso$lambda.min
+lambda_min
+lambda_1se <- cv_lasso$lambda.1se
+lambda_1se
+```
+
+Now that we have the lambdas, let's get the coefficients it indicates
+```{r}
+lasso_coefs <- coef(cv_lasso, s = "lambda.1se") # takes coefficients with 
+                                                # lambda.1se and storing it in 
+                                                # lasso_coefs
+lasso_coefs_df <- as.data.frame(as.matrix(lasso_coefs)) #makes it into a df
+colnames(lasso_coefs_df) <- "Coefficient" #just renaming the coefficients column
+lasso_coefs_df
+```
+
+## See which predictors aren't 0 and use them
+```{r}
+selected_predictors <- rownames(lasso_coefs_df)[lasso_coefs_df$Coefficient != 0]
+selected_predictors #just month, temp_min, and NDVI_score. This seems pretty small
+selected_predictors_clean <- selected_predictors[selected_predictors != "(Intercept)"]
+
+#takes the predictors_train and only keeps month, temp_min, and NDVI_score
+predictors_train_selected <- predictors_train[, selected_predictors_clean]
+predictors_train_selected <- as.data.frame(predictors_train_selected)
+
+# Fit Poisson model using the LASSO-selected design matrix
+poisson_model_lasso <- glm(
+  was_it_positive ~ collection_month + temperature_min + NDVI_score,
+  data = train_data,
+  family = poisson(link = "log")
+)
+summary(poisson_model_lasso)
+```
+
+Test that model on the test data
+```{r}
+predictors_test <- model.matrix(
+  ~ collection_month + collection_year + latitude + longitude +
+    temperature_mean + temperature_max + temperature_min + humidity_mean + 
+    precipitation_sum + rain_sum + snowfall_sum + precipitation_hours +
+    NDVI_score - 1, # the -1 takes away the intercept
+  data = test_set
+)
+predictors_test_selected <- predictors_test[, selected_predictors_clean]
+predictors_test_selected <- as.data.frame(predictors_test_selected)
+
+# something's wrong here, it's expecting 4000 inputs to make 4000 outputs
+test_predictions <- predict(
+  poisson_model_lasso,
+  newdata = predictors_test_selected,
+  type = "response"
+)
+```
+
+
+
+```{r}
+threshold <- 0.3
+
+predicted_binary_lasso <- ifelse(test_predictions >= threshold, 1, 0)
+
+# confusion matrix
+confusion_matrix_lasso <- table(Actual = test_outcome, Predicted = predicted_binary_lasso)
+confusion_matrix_lasso
+
+# Extract components
+TP <- confusion_matrix_lasso[2, 2]  # True Positives
+TN <- confusion_matrix_lasso[1, 1]  # True Negatives
+FP <- confusion_matrix_lasso[1, 2]  # False Positives
+FN <- confusion_matrix_lasso[2, 1]  # False Negatives
+
+# Sensitivity (True Positive Rate)
+sensitivity <- TP / (TP + FN)
+print(paste("Sensitivity:", round(sensitivity, 4)))
+
+# Specificity (True Negative Rate)
+specificity <- TN / (TN + FP)
+print(paste("Specificity:", round(specificity, 4)))
+
+# Accuracy
+accuracy <- (TP + TN) / (TP + TN + FP + FN)
+print(paste("Accuracy:", round(accuracy, 4)))
+```
+
+# LASSO logistic
+
+```{r}
+train_set$collection_month <- as.factor(train_set$collection_month)
+train_set$collection_month <- relevel(train_set$collection_month, ref = "5")  # May as reference, can change
+
+# Picked May because it has the highest number of observations. Can't pick January, only 2 observations
+
+# do the same thing but for the test set
+test_set$collection_month <- as.factor(test_set$collection_month)
+test_set$collection_month <- relevel(test_set$collection_month, ref = "5")  # Must match training set above
+
+predictors_train <- model.matrix(
+  ~ collection_month + collection_year + latitude + longitude +
+    temperature_mean + temperature_max + temperature_min + humidity_mean + 
+    precipitation_sum + rain_sum + snowfall_sum + precipitation_hours +
+    NDVI_score - 1,
+  data = train_set
+)
+outcome_train <- train_set$was_it_positive
+
+cv_lasso <- cv.glmnet(
+  x = predictors_train,
+  y = outcome_train,
+  family = "binomial",
+  alpha = 1,
+  nfolds = 10
+)
+plot(cv_lasso)
+```
+
+```{r}
+lambda_1se <- cv_lasso$lambda.1se
+
+lasso_coefs <- coef(cv_lasso, s = "lambda.1se")
+lasso_coefs_df <- as.data.frame(as.matrix(lasso_coefs))
+colnames(lasso_coefs_df) <- "Coefficient"
+lasso_coefs_df
+
+selected_predictors <- rownames(lasso_coefs_df)[lasso_coefs_df$Coefficient != 0]
+selected_predictors_clean <- selected_predictors[selected_predictors != "(Intercept)"]
+
+# Check if ANY collection_month dummy was selected
+month_selected <- any(grepl("^collection_month", selected_predictors_clean))
+
+# Build final predictor list
+if (month_selected) {
+  # Remove individual month dummies and add all month levels back, have to include all of them
+  selected_predictors_clean <- selected_predictors_clean[!grepl("^collection_month", selected_predictors_clean)]
+  all_month_cols <- colnames(predictors_train)[grepl("^collection_month", colnames(predictors_train))]
+  selected_predictors_clean <- c(all_month_cols, selected_predictors_clean)
+}
+
+predictors_train_selected <- predictors_train[, selected_predictors_clean]
+colnames(predictors_train_selected)
+```
+
+Not sure if I've done this quite right.
+
+```{r}
+# Fit logistic model using LASSO-selected design matrix
+
+# Data frame with train predictors and outcome (was_it_positive)
+train_data_selected <- cbind(
+  outcome = outcome_train,
+  as.data.frame(predictors_train_selected)
+)
+
+logistic_model_lasso <- glm(
+  outcome ~ . - 1,
+  data = train_data_selected,
+  family = binomial(link = "logit")
+)
+summary(logistic_model_lasso)
+```
+
+# Test set predictions
+
+Big problem here - the January ticks were both put into the training set, so
+when I made a matrix out of the test set and made collection_month into a factor,
+no factor column for collection_month1 was made.
+
+Because why would we make a factor column for collection_month1 when we don't
+have any ticks collected in collection_month1 in the test set.
+
+Solution? Go back to the split of test and train sets and when they get made 
+into model matrices to make sure there's a factor column for every month, even
+if there aren't any ticks in that set collected in that month.
+
+```{r}
+predictors_test <- model.matrix(
+  ~ collection_month + collection_year + latitude + longitude +
+    temperature_mean + temperature_max + temperature_min + humidity_mean + 
+    precipitation_sum + rain_sum + snowfall_sum + precipitation_hours +
+    NDVI_score - 1,
+  data = test_set
+)
+
+# Add missing collection_month1 column if it doesn't exist, which it doesn't in this case
+if (!("collection_month1" %in% colnames(predictors_test))) {
+  predictors_test <- cbind(collection_month1 = 0, predictors_test)
+}
+colnames(predictors_test)
+
+predictors_test_selected <- predictors_test[, selected_predictors_clean]
+test_data_selected <- as.data.frame(predictors_test_selected)
+
+test_predictions <- predict(
+  logistic_model_lasso,
+  newdata = test_data_selected,
+  type = "response"  # probabilities for binomial
+)
+```
+Let's see how it did
+```{r}
+# Evaluation metrics
+threshold <- 0.3
+
+predicted_binary <- ifelse(test_predictions >= threshold, 1, 0)
+
+confusion_matrix <- table(Actual = test_outcome, Predicted = predicted_binary)
+confusion_matrix
+
+TP <- confusion_matrix[2, 2]
+TN <- confusion_matrix[1, 1]
+FP <- confusion_matrix[1, 2]
+FN <- confusion_matrix[2, 1]
+
+sensitivity <- TP / (TP + FN)
+specificity <- TN / (TN + FP)
+accuracy <- (TP + TN) / (TP + TN + FP + FN)
+
+print(paste("Sensitivity:", round(sensitivity, 4)))
+print(paste("Specificity:", round(specificity, 4)))
+print(paste("Accuracy:", round(accuracy, 4)))
+```
+# no LASSO logistic
+```{r}
+train_set$collection_month <- as.factor(train_set$collection_month)
+train_set$collection_month <- relevel(train_set$collection_month, ref = "5")  # May as reference, can change
+
+test_set$collection_month <- as.factor(test_set$collection_month)
+test_set$collection_month <- relevel(test_set$collection_month, ref = "5")  # May as reference, can change
+
+model_log <- glm(
+  was_it_positive ~ collection_month
+  + temperature_mean + humidity_mean 
+  + precipitation_sum 
+  + NDVI_score, 
+  data = train_set,
+  family = binomial(link = "logit"))
+summary(model_log)
+```
+
+```{r}
+model_log_predictions <- predict(
+  model_log,
+  newdata = test_set,
+  type = "response"  # probabilities for binomial
+)
+```
+
+
+Let's see how it did
+```{r}
+# Evaluation metrics
+threshold <- 0.3
+
+log_model_positivity <- ifelse(model_log_predictions >= threshold, 1, 0)
+
+confusion_matrix_logmod <- table(Actual = test_outcome, Predicted = log_model_positivity)
+confusion_matrix_logmod
+
+TP <- confusion_matrix_logmod[2, 2]
+TN <- confusion_matrix_logmod[1, 1]
+FP <- confusion_matrix_logmod[1, 2]
+FN <- confusion_matrix_logmod[2, 1]
+
+sensitivity <- TP / (TP + FN)
+specificity <- TN / (TN + FP)
+accuracy <- (TP + TN) / (TP + TN + FP + FN)
+
+print(paste("Sensitivity:", round(sensitivity, 4)))
+print(paste("Specificity:", round(specificity, 4)))
+print(paste("Accuracy:", round(accuracy, 4)))
+```
+

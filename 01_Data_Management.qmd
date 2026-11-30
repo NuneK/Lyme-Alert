@@ -1,36 +1,48 @@
 ---
 title: "01_Data_Management"
+author: Zo Kupelian
 format: pdf
 editor: visual
 ---
 
-# libraries
 ```{r}
-library(ggplot2)
-library(tidyverse)
-library(dplyr)
-library(maps)
-library(usethis)
-library(httr)
-library(httr2)
-library(jsonlite)
-library(purrr)
-library(lubridate)
-library(tigris)
-library(sf)
-library(noaa)
-library(tibble)
-library(stringr)
-library(tidyr)
-library(broom)
-library(glmnet)
+usethis::use_blank_slate()
 ```
 
+# libraries
+
+```{r}
+pacman::p_load(
+  ggplot2,
+  tidyverse,
+  dplyr,
+  maps,
+  usethis,
+  httr,
+  httr2,
+  jsonlite,
+  purrr,
+  lubridate,
+  tigris,
+  sf,
+  noaa,
+  tibble,
+  stringr,
+  tidyr,
+  broom,
+  glmnet,
+  here
+)
+```
+
+Establishing basic characteristics of the data set and limiting it only to points north and east of the southwestern most point of Connecticut - i.e., only New England.
+
 # load'n'look
+
 ```{r}
 #establishing characteristics of data 
-FET <- read.csv("FET_OK.csv")  #loading in Final Edition Tested dataset from 
-                               #Olivia - thanks Olivia!
+FET <- read.csv(here("FET_OK.csv"))  #loading in Final Edition Tested dataset from 
+                                     #Olivia - thanks Olivia!
 
 sum(is.na(FET$latitude))       #how many latitude data points we're missing
 sum(is.na(FET$longitude))      #how many longitude data points we're missing
@@ -40,7 +52,7 @@ FET <- FET[!is.na(FET$longitude) & !is.na(FET$latitude), ] #getting rid of NAs
 #FET_ne IS LIMITING COORDS TO BE IN NEW ENGLAND. WHEN DATA OUTSIDE OF NEW 
 #ENGLAND IS ADDED, REMOVE THIS LIMITATION
 
-#double check point of limit
+#double check point of limit - been double checked! Correct
 
 FET_ne <- subset(
   FET,
@@ -48,6 +60,8 @@ FET_ne <- subset(
   latitude  >= 41.0  & latitude  <= 47.5     #the NE states, can be expanded
 )
 ```
+
+Exactly 1 point in the dataset is missing a longitude value, and will thus be excluded from the dataset.
 
 ```{r}
 #making YES = 1 and NO = 0 for tick_infection and tick_infection_tested
@@ -69,7 +83,10 @@ FET_ne$date <- as.Date(       #useful function, requires day month and year
 )
 ```
 
+Getting a sense of where the positive ticks lie and where the data leans.
+
 # Basic exploration
+
 ```{r}
 positives_by_month_all_graph <- FET_ne %>%
   filter(tick_infection == 1) %>%                 #only graphing the ticks
@@ -96,7 +113,7 @@ total_ticks_by_year_graph <- FET_ne %>%
 total_ticks_by_year_graph
 ```
 
-Random split for testing instead of 2022 and 2023
+Random split for testing instead of 2022 and 2023, since clearly something's different with tick collection in those years compared to all of the other ones.
 
 Not awesome.
 
@@ -108,8 +125,11 @@ annual_summary <- FET_ne %>%
     positive = sum(tick_infection == 1, na.rm = TRUE),
     .groups = "drop"
   ) 
+annual_summary$tested #checking to see that none of these denominators are 0
 
-#also want standard error and CIs here
+#can do standard error and CIs here, will do again in next segment though.
+#right now, just using these for the prevalence across years graph.
+
 annual_summary <- annual_summary %>%
   mutate(
     prevalence = positive / tested,
@@ -136,6 +156,54 @@ ggplot(annual_summary, aes(x = collection_year, y = prevalence)) +
   ) +
   theme_bw()
 ```
+
+Prevalence graph above, but by month this time
+
+```{r}
+monthly_summary <- FET_ne %>%
+  group_by(collection_month) %>%
+  summarise(                       #just adding up all positives and all tests
+    tested = sum(tick_infection_tested == 1, na.rm = TRUE),
+    positive = sum(tick_infection == 1, na.rm = TRUE),
+    .groups = "drop"
+  ) 
+monthly_summary$tested #checking to see that none of these denominators are 0
+
+#can do standard error and CIs here, will do again in next segment though.
+#right now, just using these for the prevalence across years graph.
+
+monthly_summary <- monthly_summary %>%
+  mutate(
+    prevalence = positive / tested,
+    se = sqrt(prevalence * (1 - prevalence) / tested), #standard error
+    lower_ci = pmax(0, prevalence - 1.96 * se), #lower 95% confidence interval
+    upper_ci = pmin(1, prevalence + 1.96 * se)  #upper 95% confidence interval
+  )
+
+ggplot(monthly_summary, aes(x = collection_month, y = prevalence)) +
+  geom_line(group = 1) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(ymin = lower_ci, ymax = upper_ci),
+    width = 0.2
+  ) +
+  scale_x_continuous(
+    breaks = 1:12,
+    labels = 1:12
+  ) +
+  scale_y_continuous(
+    labels = scales::percent_format(accuracy = 1),
+    limits = c(0, 1)
+  ) +
+  labs(
+    x = "Collection Month",
+    y = "% of Collected Ticks Testing Positive",
+    title = "Monthly Lyme-in-Tick Prevalence"
+  ) +
+  theme_bw()
+```
+
+Follows the trends we'd expect, for the most part! Peaks in May and October matches up with the trends reported in the literature, seeing larger error bars in the months where we've got very few ticks - prevalence of positivity for January, February, December, and maybe even March should probably be taken with a grain of salt.
 
 ```{r}
 #making a map of coord distribution on just the ne_states
@@ -171,33 +239,18 @@ all_time_NE <- ggplot() +
 all_time_NE
 ```
 
-mailed in vs. collected
+mailed in vs. collected?
 
 # scrape weather
 
-```{r}
-###############################################################################
+The data that is being filtered out here is specifically missing some element of the collection date of the tick; either the day, month, and/or year is missing.
 
-#reason for being allowed to remove these ticks (missing at random?)
+Initial examination of the missing data doesn't show any obvious patterns, and seems to be largely proportional to the trends of the rest of the data - seemingly missing at random.
 
-###############################################################################
+##missing data examination
 
-#have to remove any ticks missing latitude, longitude, or date
-FET_clean <- FET_ne %>%
-  filter(
-    !is.na(latitude),
-    !is.na(longitude),
-    !is.na(date)
-  )
-nrow(FET_clean) #cleans out 131 ticks of missing data for a perfect n = 5000    <-- justify via reason above
+Want to see if there's any trend in the data points that are missing any of the necessary variables for weather scraping.
 
-#compare missing to non missing for other descriptive factors 
-
-#year, month, positivity how that varies between the missing and nonmissing data ticks
-# missingness due to something or other
-```
-
-missing data examination
 ```{r}
 FET_missing <- FET_ne %>%
   filter(is.na(latitude) | is.na(longitude) | is.na(date))
@@ -205,6 +258,9 @@ FET_missing
 
 hist(FET_missing$collection_year)
 hist(FET_missing$collection_month)
+hist(FET_missing$collection_day)
+hist(FET_missing$longitude)
+hist(FET_missing$latitude)
 hist(FET_missing$tick_infection)
 
 positives_missing <- sum(FET_missing$tick_infection == 1)
@@ -218,191 +274,20 @@ prop_positive_missing
 #first place are positive. Not a strong driver of missing data, probably.
 ```
 
+Now that it's been examined, it needs to be cleaned
 
 ```{r}
-weather_keys <- FET_clean %>%
-  distinct(latitude, longitude, date) 
-
-#makes that dataframe into a list
-weather_list <- vector("list", nrow(weather_keys))
-
-#load in my custom function scrape_weather
-source("scrape_weather.R")
-```
-
-!!!!! This next chunk takes forever !!!!!
-
-```{r}
-#----------------------------------------------------------------------
-for (i in seq_len(nrow(weather_keys))) {
-
-  if (i %% 100 == 0) {
-    message("Completed ", i, " of ", nrow(weather_keys), " weather requests")
-  }
-#----------------------------------------------------------------------
-#everything in the above chunk is a sanity check
-#this stuff needs optimizing, basically here to tell me how long below takes
-  
-  weather_list[[i]] <- scrape_weather(
-    latitude = weather_keys$latitude[i],
-    longitude = weather_keys$longitude[i],
-    date = weather_keys$date[i]
+#have to remove any ticks missing latitude, longitude, or date
+FET_clean <- FET_ne %>%
+  filter(
+    !is.na(latitude),
+    !is.na(longitude),
+    !is.na(date)
   )
+nrow(FET_clean) #cleans out 131 ticks of missing data for a perfect n = 5000
 
-  #Sys.sleep(0.2)   #to avoid hammering the API, this is the bottleneck
-}
-weather_df <- dplyr::bind_rows(weather_list)
-head(weather_df)
+#year, month, positivityfollows the same trend in missing and nonmissing data
+# from broad visual analysis
 
-#this is returning everything as a list, so I need to unlist it
-weather_df <- weather_df %>%
-  mutate(across(
-    where(is.list),
-    ~ unlist(.x)
-  ))
-head(weather_df)
+write.csv(FET_clean, "FET_clean.csv")
 ```
-
-Add it together and clean it up
-```{r}
-FET_total<- FET_clean %>%
-  left_join(                #bless the left_join() function
-    weather_df,
-    b = c("longitude", "latitude", "date"))
-head(FET_total)
-
-#these are the variables I actually want to keep
-FET_total <- FET_total %>%
-  select(
-    "collection_day", "collection_month", "collection_year", 
-         "tick_infection", "latitude", "longitude", "date", "temperature_mean", 
-         "temperature_max", "temperature_min", "humidity_mean", 
-         "precipitation_sum", "rain_sum", "snowfall_sum", "precipitation_hours"
-         )
-FET_total
-```
-
-
-# season and month name columns for categorical vars
-
-```{r}
-FET_total <- FET_total %>%
-  mutate(season = case_when(
-    collection_month %in% c(1, 2, 12) ~ "winter", #solstice/equinox dates for season assignment
-    collection_month %in% c(3, 4, 5) ~ "spring",
-    collection_month %in% c(6, 7, 8) ~ "summer",
-    collection_month %in% c(9, 10, 11) ~ "autumn"
-    )
-    ) %>%
-  mutate(month_name = case_when(
-    collection_month %in% 1 ~ "january",
-    collection_month %in% 2 ~ "february",
-    collection_month %in% 3 ~ "march",
-    collection_month %in% 4 ~ "april",
-    collection_month %in% 5 ~ "may",
-    collection_month %in% 6 ~ "june",
-    collection_month %in% 7 ~ "july",
-    collection_month %in% 8 ~ "august",
-    collection_month %in% 9 ~ "september",
-    collection_month %in% 10 ~ "october",
-    collection_month %in% 11 ~ "november",
-    collection_month %in% 12 ~ "december",
-  )) %>%
-  filter(!is.na(date)) %>% #taking out every point that's missing date
-  rename(was_it_tested = tick_infection_tested, was_it_positive = tick_infection)
-
-FET_total #now includes season and month name
-```
-
-# NDVI data
-```{r}
-NDVI <- read.csv("NDVI-request-MOD13Q1-061-results.csv")
-
-#I need these to be joined eventually, so I gotta check the sizes
-nrow(NDVI) 
-nrow(FET_total)
-
-NDVI <- NDVI %>%
-  select("Latitude", "Longitude", "Date", "MOD13Q1_061__250m_16_days_NDVI") #last column is the NDVI score
-
-NDVI_clean <- subset(
-  NDVI, 
-  MOD13Q1_061__250m_16_days_NDVI >= -1 & MOD13Q1_061__250m_16_days_NDVI <= 1 #anything outside these ranges are invalid
-  )
-
-#double checking the output of the subset()
-min(NDVI_clean$MOD13Q1_061__250m_16_days_NDVI)
-max(NDVI_clean$MOD13Q1_061__250m_16_days_NDVI)
-nrow(NDVI_clean) #cleaned out 231 data points with an invalid NDVI score
-nrow(NDVI) # number of longitudes*number of dates, which is WAY more than I was expecting
-
-
-
-#so for every date NASA collected for, we pulled ALL the coordinates we have. 
-#That's where the 111,000+ data points come from. Oops.
-
-
-
-# we have NDVI scores for every set of coordinates for every satellite day between 1/28/2017 and 12/13/2023
-# there were 159 satellite dates between 1/28/2017 and 12/13/2023
-
-#okay, clean it up
-
-NDVI_clean <- NDVI_clean %>%
-  rename(date = Date)
-FET_total
-NDVI_clean
-
-#see email
-class(NDVI_clean[["Latitude"]])
-length(unique(NDVI_clean[["Latitude"]]))
-length(unique(FET_total[["latitude"]]))
-
-length(unique(NDVI_clean[["Longitude"]]))
-length(unique(FET_total[["longitude"]]))
-
-NDVI_clean$date <- as.Date(NDVI_clean$date) 
-
-length(unique(NDVI_clean[["date"]])) #159 unique dates
-length(unique(FET_total[["date"]])) #1107 unique dates. Little bit of a gap there.
-
-#so, for every point in FET_total, we need to take the closest date in NDVI_clean's NDVI score and join that to FET_total
-
-NDVI_clean <- NDVI_clean %>%
-  rename(NDVI_score = MOD13Q1_061__250m_16_days_NDVI, satellite_date = date) #this name really needs to change
-NDVI_clean
-
-# just to keep FET_total in an order for my own sanity
-FET_indexed <- FET_total %>%
-  mutate(FET_row_id = row_number()) %>%
-  rename(collection_date = date)
-
-# all-important join process
-
-FET_final <- FET_indexed %>%
-  left_join(
-    NDVI_clean, by = join_by(
-      latitude == Latitude,
-      longitude == Longitude,
-      closest(collection_date >= satellite_date) #closest prior-date match, not absolute closest date, could change.
-    ),                                           #probably still very, very close NDVI scores
-    relationship = "many-to-one" #since we've pulled every pair of coords for every collection date, it's a many to one
-  )
-FET_final
-
-identical(FET_final$collection_date, FET_final$satellite_date) #these are NOT the same and we wouldn't expect them to be
-
-# I do want to see how far apart these dates are, though. 
-# If the NDVI collection date is crazy different than the tick collection date, that's a little concerning.
-
-FET_final_datediff <- FET_final %>%
-  mutate(day_between = as.numeric(difftime(satellite_date, collection_date, units = "days")))
-summary(FET_final_datediff$day_between)
-```
-
-So, my final dataset is FET_final:
-```{r}
-FET_final
-```
-
-

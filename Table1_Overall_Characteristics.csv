@@ -1,17 +1,12 @@
 Characteristic,Value
-Total Observations,5000
-Ticks Tested,5000 (100%)
-Ticks Untested,0 (0%)
-Result - Positive,1585 (31.7%)
-Result - Negative,3415 (68.3%)
-Date Range - First Collection,2017-01-28
-Date Range - Last Collection,2023-12-13
-Years Represented,2017 to 2023
-Geographic Range - Min Latitude,41.3894
-Geographic Range - Max Latitude,45.0515
-Geographic Range - Min Longitude,-73.0834
-Geographic Range - Max Longitude,-69.1168
-Mean Temperature (°C),13.21 ± 6.5
+Total Observations,4095
+Result - Positive,1309 (32%)
+Result - Negative,2786 (68%)
+Southernmost Collection Point,41.3894
+Northernmost Collection Point,45.0515
+Westernmost Collection Point,-73.0834
+Easternmost Collection Point,-69.1168
+Mean Temperature (Celsius),13.05 ± 6.61
 Mean Humidity (%),72.8 ± 13.3
-Mean Precipitation (mm),3.17 ± 7.2
+Mean Precipitation (mm),3.32 ± 7.58
 Most Common Season,spring

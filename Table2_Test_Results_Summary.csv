@@ -1,4 +1,4 @@
-Test Result,N,Mean Temp (°C),Mean Humidity (%),Mean Precip (mm),%
-positive,1585,11.92,73.3,3.52,31.7%
-negative,3415,13.8,72.6,3.01,68.3%
-TOTAL,5000,13.21,72.8,3.17,100%
+Test Result,N,Mean Temp (Celsius),Mean Humidity (%),Mean Precip (mm),%
+positive,1309,11.75,73.3,3.71,32%
+negative,2786,13.66,72.6,3.13,68%
+TOTAL,4095,13.05,72.8,3.32,100.0%

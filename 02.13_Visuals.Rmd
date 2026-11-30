@@ -1,0 +1,154 @@
+---
+title: "02.13_Visuals"
+author: "Zo Kupelian"
+date: "2026-11-30"
+output: pdf_document
+---
+
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(gridExtra)
+
+# Load your data
+data <- read.csv("FET_final.csv")
+
+# Create a summary for categorical variables (year and month)
+# Calculate proportion positive for each year
+year_summary <- data %>%
+  group_by(collection_year) %>%
+  summarise(
+    total_ticks = n(),
+    positive_ticks = sum(was_it_positive),
+    proportion_positive = sum(was_it_positive) / n(),
+    .groups = 'drop'
+  )
+
+# Calculate proportion positive for each month
+month_summary <- data %>%
+  group_by(collection_month) %>%
+  summarise(
+    total_ticks = n(),
+    positive_ticks = sum(was_it_positive),
+    proportion_positive = sum(was_it_positive) / n(),
+    .groups = 'drop'
+  )
+```
+
+```{r}
+# Define continuous variables to plot (excluding the excluded columns)
+continuous_vars <- c("latitude", "longitude", "temperature_mean", "temperature_max", 
+                     "temperature_min", "humidity_mean", "precipitation_sum", 
+                     "rain_sum", "snowfall_sum", "precipitation_hours", "NDVI_score")
+
+# Convert was_it_positive to a factor for better labeling
+data$positive_status <- factor(data$was_it_positive, 
+                               levels = c(0, 1), 
+                               labels = c("Negative", "Positive"))
+
+# Create a list to store plots
+plots_continuous <- list()
+
+for (var in continuous_vars) {
+  p <- ggplot(data, aes(x = .data[[var]], fill = positive_status)) +
+    geom_histogram(position = "dodge", bins = 30, alpha = 0.7) +
+    labs(
+      title = paste("Distribution of", var, "by Lyme Status"),
+      x = var,
+      y = "Count",
+      fill = "Status"
+    ) +
+    theme_minimal() +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+  
+  plots_continuous[[var]] <- p
+}
+
+# View individual plots (for example)
+plots_continuous$temperature_mean
+plots_continuous$humidity_mean
+plots_continuous$precipitation_sum
+plots_continuous$NDVI_score
+```
+
+```{r}
+library(dplyr)
+library(ggplot2)
+
+# Calculate binomial confidence intervals for year
+year_summary <- data %>%
+  group_by(collection_year) %>%
+  summarise(
+    total_ticks = n(),
+    positive_ticks = sum(was_it_positive),
+    proportion_positive = sum(was_it_positive) / n(),
+    .groups = 'drop'
+  ) %>%
+  rowwise() %>%
+  mutate(
+    ci_lower = binom.test(positive_ticks, total_ticks)$conf.int[1],
+    ci_upper = binom.test(positive_ticks, total_ticks)$conf.int[2]
+  ) %>%
+  ungroup()
+
+# Calculate binomial confidence intervals for month
+month_summary <- data %>%
+  group_by(collection_month) %>%
+  summarise(
+    total_ticks = n(),
+    positive_ticks = sum(was_it_positive),
+    proportion_positive = sum(was_it_positive) / n(),
+    .groups = 'drop'
+  ) %>%
+  rowwise() %>%
+  mutate(
+    ci_lower = binom.test(positive_ticks, total_ticks)$conf.int[1],
+    ci_upper = binom.test(positive_ticks, total_ticks)$conf.int[2]
+  ) %>%
+  ungroup()
+
+# Year plot with error bars
+year_plot <- ggplot(year_summary, aes(x = factor(collection_year), 
+                                       y = proportion_positive)) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), 
+                width = 0.2, color = "black", linewidth = 0.8) +
+  geom_point(size = 3, color = "steelblue") +
+  geom_text(aes(label = paste0(round(proportion_positive * 100, 1), "%")), 
+            vjust = -1.2, size = 3.5) +
+  labs(
+    title = "Proportion of Lyme-Positive Ticks by Collection Year",
+    x = "Collection Year",
+    y = "Proportion Positive",
+    subtitle = "Error bars represent 95% binomial confidence intervals"
+  ) +
+  ylim(0, max(year_summary$ci_upper) * 1.15) +
+  theme_minimal()
+
+# Month plot with error bars
+month_plot <- ggplot(month_summary, aes(x = factor(collection_month), 
+                                         y = proportion_positive)) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), 
+                width = 0.2, color = "black", linewidth = 0.8) +
+  geom_point(size = 3, color = "coral") +
+  geom_text(aes(label = paste0(round(proportion_positive * 100, 1), "%")), 
+            vjust = -1.2, size = 3.5) +
+  labs(
+    title = "Proportion of Lyme-Positive Ticks by Collection Month",
+    x = "Collection Month (1=Jan, 12=Dec)",
+    y = "Proportion Positive",
+    subtitle = "Error bars represent 95% binomial confidence intervals"
+  ) +
+  ylim(0, max(month_summary$ci_upper) * 1.15) +
+  theme_minimal()
+
+year_plot
+month_plot
+
+library(gridExtra)
+
+# Stack the two plots vertically
+combined_plot <- grid.arrange(year_plot, month_plot, nrow = 2)
+
+combined_plot
+```

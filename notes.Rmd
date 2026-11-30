@@ -1,0 +1,238 @@
+---
+title: "notes"
+author: "Zo Kupelian"
+date: "2026-11-12"
+output: pdf_document
+---
+
+generalizing to the ticks that people find in the wild/on themselves
+
+month is factor, not numeric!!
+run into convergence issues, do season instead
+
+maybe round the lat/lon, or make it into swaths (each tick belongs to a swath)
+
+univariable poisson for each variable individually to see
+- then look at first intended model
+- TRIPOD + REMARK for iterative + reporting
+- pick the one with lowest AIC
+
+In future work look into weather data of the week prior to collection + testing
+
+swaths to have more positive ticks per swath
+
+pick one temp
+- weather that week or something bc the data isn't randomly
+
+did it rain or did it snow as a binary variable instead of continuous
+- none, rain, or snow
+- precipitation hours
+
+leave out season
+make month factor
+
+NDVI_score is good
+
+poisson model, log offset by cluster variable is the cluster
+
+assess what the clusters look like
+- how many clusters per day
+
+GO BACK TO LOGISTIC FOR PREDICTION SINCE NOT MAJORITY TICK DRAGGED/CLUSTERED
+
+use logistic regression probably since it looks like many of the ticks are 
+single-tick only, rather than many ticks collected at once and we can identify
+the ones among them that tend to test positive.
+
+Make sure to emphasize in the write up that the results of the predictive model
+only (majority) apply to the ticks that people tend to be able to collect;
+the ones they find on themselves or their pets, and the ones that come up when
+dragging for ticks across New Hampshire, specifically.
+
+Also, dividing up NH into different swaths for coarseness to allow for higher
+event counts in each bin to see if Poisson is actually a good choice.
+
+
+#libraries
+```{r}
+library(glmnet)
+library(dplyr)
+library(MASS)        #for negative binomial (glm.nb) which is new and exciting
+```
+
+#works?
+
+#load in and wrangle data a little
+```{r}
+#load in the data
+FET_final <- read.csv("FET_final.csv")
+
+#create cluster variable based on where/when the ticks were collected
+FET_final <- FET_final %>%
+  group_by(collection_date, latitude, longitude) %>%
+  mutate(cluster = cur_group_id()) %>%
+  ungroup()
+
+#categorical variables to factors
+FET_final <- FET_final %>%
+  mutate(
+    month_name = factor(month_name),
+    season = factor(season)
+  )
+
+length(unique(FET_final$cluster))
+
+multiple_tick_clusters <- FET_final %>%
+  group_by(cluster) %>%
+  summarize(count = n(), .groups = 'drop') %>%
+  filter(count > 1)
+
+single_tick_clusters
+multiple_tick_clusters
+```
+
+```{r}
+#set seed for reproducibility, since we're randomly selecting data here
+set.seed(1111)
+
+#create 80/20 train/test split across the whole data set
+train_indices <- sample(1:nrow(FET_final), size = 0.8 * nrow(FET_final))
+train_data <- FET_final[train_indices, ]
+test_data <- FET_final[-train_indices, ]
+
+X <- as.matrix(train_data[, !(colnames(train_data) %in% #exclude these variables
+                              c("was_it_positive", "FET_row_id", 
+                                "collection_date", "satellite_date"))]) 
+y <- train_data$was_it_positive #just the outcome data
+
+#makes a bunch of lambda values by fitting Poisson LASSO for use later
+poisson_lasso <- glmnet(X, y, 
+                        family = "poisson",
+                        alpha = 1,
+                        standardize = TRUE)
+
+# 10-fold CV to select optimal lambda, how much LASSO shrinks coefficient to 0
+cv_poisson <- cv.glmnet(X, y, 
+                        family = "poisson",
+                        alpha = 1,
+                        nfolds = 10,
+                        standardize = TRUE)
+
+#best one is the one that minimizes the cross-validation (CV) error. This is the
+#error between folds being done in cv.glmnet()
+best_lambda <- cv_poisson$lambda.min
+best_lambda
+
+#plot CV path, all of the lambdas that came from cross-validation
+plot(cv_poisson)
+
+#extract selected variables by using the best lambda value and the poisson_lasso
+#fitting with the best_lambda. Have to find coefficients that aren't = 0
+coef_poisson_lasso <- coef(poisson_lasso, s = best_lambda)
+selected_variables <- coef_poisson_lasso[which(coef_poisson_lasso != 0), ]
+selected_predictors <- names(selected_variables)[-1]  # Remove intercept
+
+selected_predictors
+```
+
+#so, everything below somehow generates a better model
+
+I need to go through and translate everything in here so I understand it, this
+is the best performing model I've managed so far.
+
+```{r}
+#create numerical predictor matrix and outcome vector
+x_vars <- model.matrix(was_it_positive ~ ., data = FET_final)[, -1]
+y_var <- FET_final$was_it_positive #just the outcome data
+
+# Define lambda sequence
+lambda_seq <- 10^seq(2, -2, by = -0.1)
+
+#split data into training and test sets (80/20 instead of 50/50)
+set.seed(1111)
+train <- sample(seq_len(nrow(x_vars)), floor(0.8 * nrow(x_vars)))
+test <- setdiff(seq_len(nrow(x_vars)), train)
+
+# Cross-validation on training data only
+cv_poisson <- cv.glmnet(
+  x_vars[train, , drop = FALSE],
+  y_var[train],
+  alpha = 1,
+  lambda = lambda_seq,
+  nfolds = 10,
+  family = "poisson"  # Changed from binomial to poisson
+)
+
+best_lambda <- cv_poisson$lambda.min
+cat("Best lambda:", best_lambda, "\n")
+
+# Fit the LASSO Poisson model at the selected lambda
+lasso_poisson <- glmnet(
+  x_vars[train, , drop = FALSE],
+  y_var[train],
+  alpha = 1,
+  lambda = best_lambda,
+  family = "poisson"  # Poisson family
+)
+
+# Predict on the held-out test set
+predictions <- predict(
+  lasso_poisson,
+  s = best_lambda,
+  newx = x_vars[test, , drop = FALSE],
+  type = "response"  # Get expected counts, not log-scale
+)
+```
+
+```{r}
+# Compare observed and predicted values
+final <- data.frame(
+  actual = y_var[test],
+  predicted = as.numeric(predictions)
+)
+
+head(final)
+
+# Convert to binary classification: if predicted >= 0.5, classify as positive
+final$predicted_class <- ifelse(final$predicted >= 0.5, 1, 0)
+
+# Overall accuracy
+accuracy <- mean(final$actual == final$predicted_class, na.rm = TRUE)
+cat("Overall accuracy:", round(accuracy, 4), "\n\n")
+
+# --- CONFUSION MATRIX ---
+confusion <- table(
+  Actual = final$actual,
+  Predicted = final$predicted_class
+)
+print(confusion)
+
+# --- EXTRACT COMPONENTS ---
+TP <- confusion[2, 2]  # True Positives
+TN <- confusion[1, 1]  # True Negatives
+FP <- confusion[1, 2]  # False Positives
+FN <- confusion[2, 1]  # False Negatives
+
+# --- SENSITIVITY: P(predict positive | actually positive) ---
+sensitivity <- TP / (TP + FN)
+cat("\nSensitivity (True Positive Rate):", round(sensitivity, 4), "\n")
+
+# --- SPECIFICITY: P(predict negative | actually negative) ---
+specificity <- TN / (TN + FP)
+cat("Specificity (True Negative Rate):", round(specificity, 4), "\n")
+
+# --- ADDITIONAL METRICS ---
+# Precision (among predictions of "positive", how many are correct?)
+precision <- TP / (TP + FP)
+cat("Precision:", round(precision, 4), "\n")
+
+# F1 Score (harmonic mean of precision and recall)
+f1_score <- 2 * (precision * sensitivity) / (precision + sensitivity)
+cat("F1 Score:", round(f1_score, 4), "\n")
+
+# Brier Score: mean squared error (lower is better, 0 is perfect)
+brier_score <- mean((final$actual - final$predicted)^2, na.rm = TRUE)
+cat("Brier Score:", round(brier_score, 4), "\n")
+```
+
+

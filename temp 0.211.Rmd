@@ -1,0 +1,243 @@
+---
+title: "temp 0.211"
+author: "Zo Kupelian"
+date: "2026-11-17"
+output: pdf_document
+---
+
+# libraries
+```{r, warning = FALSE}
+pacman::p_load(
+  glmnet,
+  dplyr,
+  tidyverse,
+  glmnet,
+  MASS         #for negative binomial (glm.nb) which is new and exciting
+)
+```
+
+# Load and look at data
+```{r}
+FET_final <- read.csv("FET_final.csv")
+head(FET_final)
+
+table(FET_final$was_it_positive)
+prop.table(table(FET_final$was_it_positive)) #just proportions of positivity
+```
+
+# Define the columns we are and are not using for predictors
+```{r}
+#get rid of the columns in FET_final that can't be used as predictors
+exclude_cols <- c(
+                  "FET_row_id",         #just a row ID
+                  "collection_date",    #raw date - we use day/month/year instead
+                  "satellite_date"     #not relevant to actual ticks
+                  )         
+
+#looking at the columns we are actually using to make sure everything went fine
+predictor_cols <- colnames(FET_final)[!(colnames(FET_final) %in% exclude_cols)] 
+predictor_cols #just the columns that aren't the exclude_cols
+```
+
+What I need to do:
+
+1. Split the data 80%-20%
+2. Train a poisson model with the train data
+  a. Calculate lambda?
+  b. GOF tests?
+3. Validate how well it performs on the test data
+
+# Make month and season into factors, and filter the sets with exclude_cols
+```{r}
+FET_final$month_name <- factor(FET_final$month_name)
+FET_final$season <- factor(FET_final$season)
+
+head(FET_final)
+
+set.seed(1116)
+
+# split 80% and 20% train and test, respectively
+n_total <- nrow(FET_final)
+n_train <- n_total*0.8
+n_test <- n_total - n_train
+
+train_indices <- sample(x = 1:n_total, size = n_train, replace = FALSE)
+
+# name the splits
+train_data <- FET_final[train_indices, ]
+test_data <- FET_final[-train_indices, ]
+
+# Remove the excluded columns from both train and test
+train_set <- train_data[, !(names(train_data) %in% exclude_cols)]
+test_set <- test_data[, !(names(test_data) %in% exclude_cols)]
+
+# just outcomes
+train_outcome <- train_data$was_it_positive
+test_outcome <- test_data$was_it_positive
+```
+
+# no LASSO Poisson model
+```{r}
+poisson_model_all <- glm(
+  was_it_positive ~ collection_month + collection_year + latitude + longitude +
+    temperature_mean + temperature_max + temperature_min + humidity_mean + 
+    precipitation_sum + rain_sum + snowfall_sum + precipitation_hours +
+    NDVI_score + season + month_name, 
+  data = train_set,
+  family = poisson(link = "log")
+)
+summary(poisson_model_all)
+
+# If I say season and month_name is already in collection_month, I'll exclude
+# them entirely from the model. Easier to interpret, I would think.
+poisson_model <- glm(
+  was_it_positive ~ collection_month + collection_year + latitude + longitude +
+    temperature_mean + temperature_max + temperature_min + humidity_mean + 
+    precipitation_sum + rain_sum + snowfall_sum + precipitation_hours +
+    NDVI_score, 
+  data = train_set,
+  family = poisson(link = "log")
+)
+summary(poisson_model)
+```
+
+NDVI score and collection_month are the only ones to actually result in 
+significance, it might be useful to LASSO for covariate selection.
+
+## Make some predictions
+```{r}
+test_predictions <- predict(
+  poisson_model,
+  newdata = test_set,
+  type = "response"
+)
+length(test_predictions)
+
+# correct length
+```
+
+## Assess those predictions
+```{r}
+threshold <- 0.3 # Kiera said the overall prevalence is customarily taken as
+                 # the cutoff threshold, and it's about 30% overall
+
+predicted_binary <- ifelse(test_predictions >= threshold, 1, 0)
+
+# Making the "confusion matrix" to look at sensitivity and specificity
+confusion_matrix <- table(Actual = test_outcome, Predicted = predicted_binary)
+confusion_matrix
+
+true_positives <- confusion_matrix[2, 2]
+true_negatives <- confusion_matrix[1, 1]
+false_positives <- confusion_matrix[1, 2]
+false_negatives <- confusion_matrix[2, 1]
+
+# Sensitivity (TPR)
+sensitivity <- true_positives / (true_positives + false_negatives)
+print(paste("Sensitivity (TPR):", round(sensitivity, 4)))
+
+# Specificity (TNR)
+specificity <- true_negatives / (true_negatives + false_positives)
+print(paste("Specificity (TNR):", round(specificity, 4)))
+
+# Overall accuracy
+accuracy <- (true_positives + true_negatives) / (true_positives + true_negatives + false_positives + false_negatives)
+print(paste("Accuracy:", round(accuracy, 4)))
+```
+This seems pretty bad.
+
+##Same, all
+
+Try the same thing, but not excluding month_name and season
+```{r}
+test_predictions_all <- predict(
+  poisson_model_all,
+  newdata = test_set,
+  type = "response"
+)
+
+predicted_binary_all <- ifelse(test_predictions_all >= threshold, 1, 0)
+
+# Making the "confusion matrix" to look at sensitivity and specificity
+confusion_matrix_all <- table(Actual = test_outcome, Predicted = predicted_binary_all)
+confusion_matrix_all
+
+true_positives_all <- confusion_matrix_all[2, 2]
+true_negatives_all <- confusion_matrix_all[1, 1]
+false_positives_all <- confusion_matrix_all[1, 2]
+false_negatives_all <- confusion_matrix_all[2, 1]
+
+# Sensitivity (TPR)
+sensitivity <- true_positives_all / (true_positives_all + false_negatives_all)
+print(paste("Sensitivity (TPR):", round(sensitivity, 4)))
+
+# Specificity (TNR)
+specificity <- true_negatives_all / (true_negatives_all + false_positives_all)
+print(paste("Specificity (TNR):", round(specificity, 4)))
+
+# Overall accuracy
+accuracy <- (true_positives_all + true_negatives_all) / (true_positives_all + 
+            true_negatives_all + false_positives_all + false_negatives_all)
+print(paste("Accuracy:", round(accuracy, 4)))
+```
+Better accuracy overall; worse sensitivity and better specificity.
+
+# yes LASSO poisson model
+
+For LASSO selection, we need a numerical matrix version of the data frame
+
+The first time through, I'm going to exclude season and month name entirely
+```{r}
+predictors_train <- model.matrix(
+  ~ collection_month + collection_year + latitude + longitude +
+    temperature_mean + temperature_max + temperature_min + humidity_mean + 
+    precipitation_sum + rain_sum + snowfall_sum + precipitation_hours +
+    NDVI_score - 1, # the -1 takes away the intercept
+  data = train_set
+)
+outcome_train <- train_set$was_it_positive
+
+cv_lasso <- cv.glmnet(
+  x = predictors_train,
+  y = outcome_train,
+  family = "poisson",
+  alpha = 1,  # alpha = 1 means LASSO
+  nfolds = 10  # 10-fold cross-validation
+)
+plot(cv_lasso)
+```
+
+```{r}
+lambda_min <- cv_lasso$lambda.min
+lambda_min
+lambda_1se <- cv_lasso$lambda.1se
+lambda_1se
+```
+
+Now that we have the lambdas, let's get the coefficients it indicates
+```{r}
+lasso_coefs <- coef(cv_lasso, s = "lambda.1se") # takes coefficients with 
+                                                # lambda.1se and storing it in 
+                                                # lasso_coefs
+lasso_coefs_df <- as.data.frame(as.matrix(lasso_coefs)) #makes it into a df
+colnames(lasso_coefs_df) <- "Coefficient" #just renaming the coefficients column
+lasso_coefs_df
+```
+
+
+Alright, now with season and month name
+```{r}
+predictors_train_all <- model.matrix(
+  ~ collection_month + collection_year + latitude + longitude +
+    temperature_mean + temperature_max + temperature_min + humidity_mean + 
+    precipitation_sum + rain_sum + snowfall_sum + precipitation_hours + season +
+    month_name + NDVI_score - 1, # the -1 takes away the intercept
+  data = train_set
+)
+outcome_train_all <- train_set$was_it_positive
+```
+
+
+
+
+

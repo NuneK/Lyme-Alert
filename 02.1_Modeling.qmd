@@ -1,0 +1,236 @@
+---
+title: "02.1_Modeling"
+format: pdf
+editor: visual
+---
+
+# libraries
+```{r, warning = FALSE}
+pacman::p_load(
+  glmnet,
+  dplyr,
+  MASS         #for negative binomial (glm.nb) which is new and exciting
+)
+```
+
+# Load and look at data
+```{r}
+FET_final <- read.csv("FET_final.csv")
+head(FET_final)
+
+table(FET_final$was_it_positive)
+prop.table(table(FET_final$was_it_positive)) #just proportions of positivity
+```
+
+```{r}
+#get rid of the columns in FET_final that can't be used as predictors
+exclude_cols <- c("was_it_positive",    #this is just the outcome, not a predictor
+                  "FET_row_id",         #just a row ID
+                  "collection_date",    #raw date - we use day/month/year instead
+                  "satellite_date")     #not relevant to actual ticks
+
+#looking at the columns we are actually using to make sure everything went fine
+predictor_cols <- colnames(FET_final)[!(colnames(FET_final) %in% exclude_cols)] 
+predictor_cols #just the columns that aren't the exclude_cols
+```
+
+```{r}
+#make this into a matrix
+
+#A little tough because we do have categorical variables, so we're going to make
+#columns of season_spring, season_autumn, etc. to put a 0 or 1 in so each tick
+#is effectively 0 or 1 for each season, with each column being mutually exclusive
+
+#same thing for month_name
+
+#model.matrix() converts factors (season, month_name) to 0/1 dummy columns
+x_vars <- model.matrix(
+  ~ . - 1,  #use all columns in the subset; -1 removes the intercept column
+  data = FET_final[, predictor_cols]  #only predictor columns that we defined before
+)
+
+#check what we got
+colnames(x_vars)
+```
+
+Seems about right, all date, weather, and vegetation data seems to be formatted
+correctly for the matrix.
+
+```{r}
+#get the outcome variable as a vector
+y_var <- FET_final$was_it_positive
+#y_var
+
+#I do just look at the whole vector, but it takes up a lot of space on 
+#rendering and head(y_var) doesn't actually provide any clear assessment, so... 
+#hey future me, trust past me, y_var looks good.
+```
+
+#Split for train/test
+```{r}
+#reproducibility
+set.seed(1111)
+
+#indices for an 80% training set and 20% test set, can adjust if I need to
+#sample() makes this random, rounding down to make train_idx 80% of sample
+
+train_idx <- sample(seq_len(nrow(x_vars)), floor(0.8 * nrow(x_vars))) #(4000)
+test_idx <- setdiff(seq_len(nrow(x_vars)), train_idx) #thanksgiving leftovers from above (1000)
+
+#look at the split
+cat("Training set size:", length(train_idx), "\n")
+cat("Test set size:", length(test_idx), "\n")
+cat("Total:", length(train_idx) + length(test_idx), "\n")
+
+#just what we expected, yay!
+
+#split the data into four lovely vectors for testing and training
+X_train <- x_vars[train_idx, ] #4000 rows of variables for prediction
+X_test <- x_vars[test_idx, ] #1000 rows of variables for testing prediction
+y_train <- y_var[train_idx] #4000 corresponding rows of outcome
+y_test <- y_var[test_idx] #1000 rows of corresponding outcome for X_test
+
+#check the positivity outcome distribution in each set
+prop_train <- sum(y_train)/length(y_train)
+prop_train
+
+prop_test <- sum(y_test)/length(y_test)
+prop_test
+```
+
+Proportions are very close, excellent.
+
+Next idea is to use poisson and LASSO for variable selection, then see how that
+fits for a negative binomial model. glmnet doesn't work for negative binomial,
+so I'm using poisson for LASSO variable selection. Might need adjustment.
+
+##Variable selection
+```{r}
+#poisson LASSO with 10-fold cross-validation on TRAINING data only, NOT FET_final
+
+#cv.glmnet is used to find the lambda value that helps best shrink the coefficients
+#does this by getting the lowest cross validation error, which is estimating how 
+#well the model does at predicting new data that it wasn't tested on - in this
+#case, trained on 9 of the 10 folds, and tested on the last one.
+poisson_lasso <- cv.glmnet(
+  x = X_train,                    #training predictor matrix from before
+  y = y_train,                    #outcomes of the training set
+  family = "poisson",             #use Poisson family!
+  alpha = 1,                      #alpha = 1 means pure LASSO (not elastic net, going for a sparse model here)
+                                  # should probably adjust the alpha if I want to change how many covariates I have
+                                  # given the current model performance, I'll probably do that next.
+  nfolds = 10                     #10-fold cross-validation
+)
+
+#what just happened
+plot(poisson_lasso)  # Shows CV error vs log(lambda)
+```
+
+Pretty. We get a lambda value for how strict the LASSO should be!
+
+#Best lambda
+```{r}
+#lambda.min: the lambda with SMALLEST CV error
+#lambda.1se: the lambda within 1 std error of the minimum (more conservative, simpler model)
+
+#choosing lambda.1se (more parsimonious)
+best_lambda <- poisson_lasso$lambda.1se
+cat("Best lambda (1se):", best_lambda, "\n")
+
+#get coefficients at the best lambda
+coef_at_best <- coef(poisson_lasso, s = best_lambda)
+
+#show which variables have non-zero coefficients (selected by LASSO)
+selected_names <- rownames(coef_at_best)[coef_at_best[, 1] != 0]
+selected_names <- selected_names[selected_names != "(Intercept)"]  # Remove intercept
+
+cat("\nVariables selected by LASSO:\n")
+print(selected_names)
+cat("\nNumber of variables selected:", length(selected_names), "\n")
+```
+
+#Negbin using the LASSO covariates
+
+```{r}
+#training data frame: combine outcome + selected dummy-encoded predictors
+train_data <- data.frame(
+  was_it_positive = y_train,
+  X_train[, selected_names]  #use only the selected dummy columns from x_vars
+)
+
+#test data frame: selected dummy-encoded predictors (no outcome needed)
+test_data <- data.frame(
+  X_test[, selected_names]
+)
+
+#formula using selected variable names
+formula_nb <- as.formula(paste("was_it_positive ~", paste(selected_names, collapse = "+")))
+formula_nb
+
+#fit negative binomial model on TRAINING data using the formula and train_data
+nb_model <- glm.nb(formula_nb, data = train_data)
+summary(nb_model)
+```
+
+#Test set predictions
+```{r}
+#using the fitted NB model
+y_pred_test <- predict(nb_model, newdata = test_data, type = "response")
+
+#quick check
+summary(y_pred_test)
+
+# Compare predictions to actual outcomes
+cat("\nActual outcomes (first 20 test rows):\n")
+print(y_test[1:20])
+cat("\nPredictions (first 20 test rows):\n")
+print(round(y_pred_test[1:20], 3))
+```
+
+#Assessment
+```{r}
+#range of thresholds to test - if prob is > threshold, then prediction = positive
+thresholds <- seq(0.1, 0.9, by = 0.1)
+
+#dataframe to store results for comparison later
+results_df <- data.frame(
+  threshold = numeric(),
+  sensitivity = numeric(),
+  specificity = numeric(),
+  accuracy = numeric()
+)
+
+#looping through each threshold
+for (thresh in thresholds) {
+  #continuous predictions to 0/1 using the threshold
+  y_pred_binary <- ifelse(y_pred_test >= thresh, 1, 0)
+  
+  #confusion matrix elements
+  TP <- sum(y_pred_binary == 1 & y_test == 1)  # True positives
+  FN <- sum(y_pred_binary == 0 & y_test == 1)  # False negatives
+  FP <- sum(y_pred_binary == 1 & y_test == 0)  # False positives
+  TN <- sum(y_pred_binary == 0 & y_test == 0)  # True negatives
+  
+  sensitivity <- TP / (TP + FN)  #actual positives, how many did we get?
+  specificity <- TN / (TN + FP)  #actual negatives, how many did we get?
+  accuracy <- (TP + TN) / (TP + TN + FP + FN)  #overall correctness
+  
+  #use that stroage matrix from before
+  results_df <- rbind(results_df, data.frame(
+    threshold = thresh,
+    sensitivity = sensitivity,
+    specificity = specificity,
+    accuracy = accuracy
+  ))
+}
+
+#display results prettily
+cat("Sensitivity and Specificity by Threshold:\n")
+print(results_df)
+```
+
+Well, that's certainly interesting.
+
+None of them are good :')
+
+

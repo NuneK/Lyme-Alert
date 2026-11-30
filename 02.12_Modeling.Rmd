@@ -1,0 +1,447 @@
+---
+title: "02.12 Modeling.Rmd"
+author: "Zo Kupelian"
+date: "2026-11-20"
+output: pdf_document
+---
+
+# libraries
+```{r, warning = FALSE}
+pacman::p_load(
+  glmnet,
+  dplyr,
+  tidyverse,
+  glmnet
+)
+```
+
+#load in and wrangle data a little
+```{r}
+#load in the data
+FET_final <- read.csv("FET_final.csv")
+
+#categorical variables to factors
+FET_final <- FET_final %>%
+  mutate(
+    month_name = factor(month_name),
+    season = factor(season)
+  )
+```
+
+Establishing clusters
+
+```{r}
+#create cluster variable based on where/when the ticks were collected
+FET_final <- FET_final %>%
+  group_by(collection_date, latitude, longitude) %>%
+  mutate(cluster = cur_group_id()) %>%
+  ungroup()
+
+length(unique(FET_final$cluster))
+
+single_tick_clusters <- FET_final %>%
+  group_by(cluster) %>%
+  summarize(count = n(), .groups = 'drop') %>%
+  filter(count == 1)
+
+multiple_tick_clusters <- FET_final %>%
+  group_by(cluster) %>%
+  summarize(count = n(), .groups = 'drop') %>%
+  filter(count > 1)
+
+single_tick_clusters
+multiple_tick_clusters
+```
+4,095 single tick collections, remaining 905 ticks were collected alongside at
+least one other tick, indicating dragging, not mailed in.
+
+Going to make it so that we're only using the single tick collection ones
+
+# only singles
+```{r}
+FET_single <- FET_final %>%
+  filter(cluster %in% single_tick_clusters$cluster)
+```
+
+Now, I need to do univariable logistic regression analyses.
+
+```{r}
+# List of predictors to test
+predictors <- c(
+  "collection_month", "collection_year",
+  "latitude", "longitude",
+  "temperature_mean", "temperature_max", "temperature_min",
+  "humidity_mean", "precipitation_sum", "rain_sum", "snowfall_sum",
+  "precipitation_hours", "NDVI_score"
+)
+
+# Run univariable logistic regression for each predictor
+univariable_results <- data.frame(
+  Predictor = character(),
+  Coefficient = numeric(),
+  SE = numeric(),
+  Z_value = numeric(),
+  P_value = numeric(),
+  OR = numeric(),
+  CI_lower = numeric(),
+  CI_upper = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for (pred in predictors) {
+  formula <- as.formula(paste("was_it_positive ~", pred))
+  model <- glm(formula, data = FET_single, family = binomial(link = "logit"))
+  
+  coef_table <- coef(summary(model))
+  # Get the second row (first row is intercept)
+  coef_row <- coef_table[2, ]
+  
+  or <- exp(coef_row[1])
+  ci_lower <- exp(coef_row[1] - 1.96 * coef_row[2])
+  ci_upper <- exp(coef_row[1] + 1.96 * coef_row[2])
+  
+  univariable_results <- rbind(univariable_results, data.frame(
+    Predictor = pred,
+    Coefficient = round(coef_row[1], 4),
+    SE = round(coef_row[2], 4),
+    Z_value = round(coef_row[3], 4),
+    P_value = round(coef_row[4], 4),
+    OR = round(or, 4),
+    CI_lower = round(ci_lower, 4),
+    CI_upper = round(ci_upper, 4)
+  ))
+}
+
+univariable_results
+```
+
+# Make collection_month into a factor so it's not a numeric variable
+
+```{r}
+FET_single$collection_month <- as.factor(FET_single$collection_month)
+FET_single
+```
+
+# Precip, swath to coarsen coords
+
+Precipitation yes/no
+```{r}
+FET_single$precip_yn <- as.numeric(FET_single$precipitation_sum > 0)
+```
+
+New Hampshire Swaths
+```{r}
+# Define NH latitude bounds (south to north)
+nh_lat_min <- 42.7
+nh_lat_max <- 45.3
+
+# Calculate breakpoints for three equal pieces
+break1 <- nh_lat_min + (nh_lat_max - nh_lat_min) / 3
+break2 <- nh_lat_min + 2 * (nh_lat_max - nh_lat_min) / 3
+
+# Create the area column (0, 1, or 2)
+FET_single$area <- cut(FET_single$latitude, 
+                       breaks = c(-Inf, break1, break2, Inf), 
+                       labels = c(0, 1, 2),
+                       right = FALSE)
+FET_single$area <- as.numeric(as.character(FET_single$area))
+```
+
+0 is southernmost swath, 2 is northernmost. The swaths are divided equally.
+
+Once we have the more coarsened, binned data, redo LASSO and redo assessment
+
+# logistic LASSO
+
+## Define the columns we are and are not using for predictors
+
+This is JUST predictors, NOT outcome data
+
+```{r}
+#get rid of the columns in FET_final that we're not using as predictors
+exclude_cols <- c(
+                  "FET_row_id",         #just a row ID
+                  "collection_date",    #raw date - we use day/month/year instead
+                  "satellite_date",     #not relevant to actual ticks
+                  "collection_day",     
+                  "collection_year",
+                  "longitude",
+                  "latitude",
+                  "rain_sum",
+                  "snowfall_sum",
+                  "season",
+                  "month_name",
+                  "cluster",
+                  "latitude",
+                  "longitude",
+                  "was_it_positive"
+                  )         
+
+#looking at the columns we are actually using to make sure everything went fine
+predictor_cols <- colnames(FET_single)[!(colnames(FET_single) %in% exclude_cols)] 
+predictor_cols #just the columns that aren't the exclude_cols
+```
+
+```{r}
+y_var <- FET_single$was_it_positive
+
+FET_single$collection_month <- factor(FET_single$collection_month, 
+                                      levels = c(5, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12))
+
+x_vars <- model.matrix(
+  ~ . - 1,  #use all columns in the subset; -1 removes the intercept column
+  data = FET_single[, predictor_cols]  #only predictor columns that we defined before
+)
+
+#check what we got
+colnames(x_vars)
+```
+
+## Split data
+```{r}
+#reproducibility
+set.seed(1123)
+
+#indices for an 80% training set and 20% test set, can adjust if I need to
+#sample() makes this random, rounding down to make train_idx 80% of sample
+
+train_idx <- sample(seq_len(nrow(x_vars)), floor(0.8 * nrow(x_vars))) 
+test_idx <- setdiff(seq_len(nrow(x_vars)), train_idx) #thanksgiving leftovers
+
+#look at the split
+cat("Training set size:", length(train_idx), "\n")
+cat("Test set size:", length(test_idx), "\n")
+cat("Total:", length(train_idx) + length(test_idx), "\n")
+
+#just what we expected, yay!
+
+#split the data into four lovely vectors for testing and training
+X_train <- x_vars[train_idx, ] # rows of variables for prediction
+X_test <- x_vars[test_idx, ] # rows of variables for testing prediction
+y_train <- y_var[train_idx] # corresponding rows of outcome
+y_test <- y_var[test_idx] # rows of corresponding outcome for X_test
+
+#check the positivity outcome distribution in each set
+prop_train <- sum(y_train)/length(y_train)
+prop_train
+
+prop_test <- sum(y_test)/length(y_test)
+prop_test
+```
+
+Only a smidgen more positives found in the test set when compared to the 
+FET_final sets rather than FET_single, but still very close.
+
+Next idea is to use LASSO for variable selection, then see how that
+fits for a logistic regression model. 
+
+
+## LASSO covar selection
+```{r}
+# LASSO with 10-fold cross-validation on TRAINING data only
+logistic_lasso <- cv.glmnet(
+  x = X_train,                    
+  y = y_train,                    
+  family = "binomial",            # Logistic regression
+  alpha = 1,                     # can change if too restrictive
+  nfolds = 10                     
+)
+
+plot(logistic_lasso)
+```
+
+```{r}
+# Best lambda
+best_lambda <- logistic_lasso$lambda.1se
+cat("Best lambda (1se):", best_lambda, "\n")
+
+# Get coefficients at the best lambda
+coef_at_best <- coef(logistic_lasso, s = best_lambda)
+
+# Show which variables have non-zero coefficients (selected by LASSO)
+selected_names <- rownames(coef_at_best)[coef_at_best[, 1] != 0]
+selected_names <- selected_names[selected_names != "(Intercept)"]  # Remove intercept
+
+# If any collection_month dummy is selected, include all collection_month levels
+if (any(grepl("collection_month", selected_names))) {
+  # Remove individual collection_month dummies that LASSO selected
+  selected_names <- selected_names[!grepl("collection_month", selected_names)]
+  # Add back all collection_month levels from X_train
+  all_month_dummies <- grep("collection_month", colnames(X_train), value = TRUE)
+  selected_names <- c(selected_names, all_month_dummies)
+  cat("\nNote: collection_month was selected by LASSO. All collection_month levels included.\n")
+}
+
+cat("\nVariables selected by LASSO:\n")
+print(selected_names)
+cat("\nNumber of variables selected:", length(selected_names), "\n")
+```
+
+```{r}
+# Training and test data frames
+train_data <- data.frame(
+  was_it_positive = y_train,
+  X_train[, selected_names]
+)
+
+test_data <- data.frame(
+  X_test[, selected_names]
+)
+
+# Formula using selected variable names
+formula_logistic <- as.formula(paste("was_it_positive ~", paste(selected_names, collapse = "+")))
+formula_logistic
+
+# Fit logistic regression model on TRAINING data
+logistic_model <- glm(formula_logistic, data = train_data, family = "binomial")
+summary(logistic_model)
+```
+
+## Test predictions
+```{r}
+#using the fitted NB model
+y_pred_test <- predict(logistic_model, newdata = test_data, type = "response")
+
+#quick check
+summary(y_pred_test)
+
+# Compare predictions to actual outcomes
+cat("\nActual outcomes (first 20 test rows):\n")
+print(y_test[1:20])
+cat("\nPredictions (first 20 test rows):\n")
+print(round(y_pred_test[1:20], 3))
+```
+
+```{r}
+#range of thresholds to test - if prob is > threshold, then prediction = positive
+thresholds <- seq(0.1, 0.9, by = 0.1)
+
+#expecting the 0.3 threshold to have the strongest response
+
+#dataframe to store results for comparison later
+results_df <- data.frame(
+  threshold = numeric(),
+  sensitivity = numeric(),
+  specificity = numeric(),
+  accuracy = numeric()
+)
+
+#looping through each threshold
+for (thresh in thresholds) {
+  #continuous predictions to 0/1 using the threshold
+  y_pred_binary <- ifelse(y_pred_test >= thresh, 1, 0)
+  
+  #confusion matrix elements
+  TP <- sum(y_pred_binary == 1 & y_test == 1)  # True positives
+  FN <- sum(y_pred_binary == 0 & y_test == 1)  # False negatives
+  FP <- sum(y_pred_binary == 1 & y_test == 0)  # False positives
+  TN <- sum(y_pred_binary == 0 & y_test == 0)  # True negatives
+  
+  sensitivity <- TP / (TP + FN)  #actual positives, how many did we get?
+  specificity <- TN / (TN + FP)  #actual negatives, how many did we get?
+  accuracy <- (TP + TN) / (TP + TN + FP + FN)  #overall correctness
+  
+  #use that storage matrix from before
+  results_df <- rbind(results_df, data.frame(
+    threshold = thresh,
+    sensitivity = sensitivity,
+    specificity = specificity,
+    accuracy = accuracy
+  ))
+}
+
+#display results prettily
+cat("Sensitivity and Specificity by Threshold:\n")
+print(results_df)
+```
+
+Can run everything before "logistic LASSO", then this section
+
+# From univariable
+```{r}
+significant_predictors <- univariable_results$Predictor[univariable_results$P_value <= 0.05]
+significant_predictors
+
+FET_single$collection_month <- factor(FET_single$collection_month, 
+                                      levels = c(5, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12))
+
+x_vars_uni <- model.matrix(
+  ~ . - 1,  
+  data = FET_single[, significant_predictors]
+)
+colnames(x_vars_uni)
+y_var <- FET_single$was_it_positive
+
+# Reproducibility
+set.seed(1123)
+
+# 80% training, 20% test split
+train_idx_uni <- sample(seq_len(nrow(x_vars_uni)), floor(0.8 * nrow(x_vars_uni))) 
+test_idx_uni <- setdiff(seq_len(nrow(x_vars_uni)), train_idx_uni)
+
+# Check split
+cat("Training set size:", length(train_idx_uni), "\n")
+cat("Test set size:", length(test_idx_uni), "\n")
+cat("Total:", length(train_idx_uni) + length(test_idx_uni), "\n")
+
+# Split data
+X_train_uni <- x_vars_uni[train_idx_uni, ]
+X_test_uni <- x_vars_uni[test_idx_uni, ]
+y_train_uni <- y_var[train_idx_uni]
+y_test_uni <- y_var[test_idx_uni]
+
+# Check outcome distribution
+prop_train_uni <- sum(y_train_uni) / length(y_train_uni)
+prop_train_uni
+
+prop_test_uni <- sum(y_test_uni) / length(y_test_uni)
+prop_test_uni
+
+
+# Training and test data frames
+train_data_uni <- data.frame(
+  was_it_positive = y_train_uni,
+  X_train_uni
+)
+
+test_data_uni <- data.frame(
+  X_test_uni
+)
+
+# Formula using selected predictor names
+formula_logistic_uni <- as.formula(paste("was_it_positive ~", paste(colnames(X_train_uni), collapse = "+")))
+formula_logistic_uni
+
+# Fit logistic regression model on TRAINING data
+logistic_model_uni <- glm(formula_logistic_uni, data = train_data_uni, family = "binomial")
+summary(logistic_model_uni)
+
+y_predictions_uni <- predict(logistic_model_uni, newdata = test_data_uni, type = "response")
+
+logistic_model_uni <- glm(formula_logistic_uni, data = train_data_uni, family = "binomial")
+summary(logistic_model_uni)
+
+# Evaluation metrics
+threshold <- 0.3
+
+predicted_uni <- ifelse(y_predictions_uni >= threshold, 1, 0)
+
+cm_uni <- table(Actual = y_test_uni, Predicted = predicted_uni)
+cm_uni
+
+TP_uni <- cm_uni[2, 2]
+TN_uni <- cm_uni[1, 1]
+FP_uni <- cm_uni[1, 2]
+FN_uni <- cm_uni[2, 1]
+
+sensitivity_uni <- TP_uni / (TP_uni + FN_uni)
+specificity_uni <- TN_uni / (TN_uni + FP_uni)
+accuracy_uni <- (TP_uni + TN_uni) / (TP_uni + TN_uni + FP_uni + FN_uni)
+
+print(paste("Sensitivity:", round(sensitivity_uni, 4)))
+print(paste("Specificity:", round(specificity_uni, 4)))
+print(paste("Accuracy:", round(accuracy_uni, 4)))
+```
+
+
+
