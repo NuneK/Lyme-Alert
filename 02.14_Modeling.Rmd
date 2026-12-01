@@ -135,6 +135,32 @@ for (pred in predictors) {
 univariable_results
 ```
 
+# Precip, swath to coarsen coords
+
+Precipitation yes/no
+```{r}
+FET_single$precip_yn <- as.numeric(FET_single$precipitation_sum > 0)
+```
+
+New Hampshire Swaths
+```{r}
+# Define NH latitude bounds (south to north)
+nh_lat_min <- 42.7
+nh_lat_max <- 45.3
+
+# Calculate breakpoints for three equal pieces
+break1 <- nh_lat_min + (nh_lat_max - nh_lat_min) / 3
+break2 <- nh_lat_min + 2 * (nh_lat_max - nh_lat_min) / 3
+
+# Create the area column (0, 1, or 2)
+FET_single$area <- cut(FET_single$latitude, 
+                       breaks = c(-Inf, break1, break2, Inf), 
+                       labels = c(0, 1, 2),
+                       right = FALSE)
+FET_single$area <- as.numeric(as.character(FET_single$area))
+```
+
+
 Make a null model, then a model with all the predictors to select from
 
 ```{r}
