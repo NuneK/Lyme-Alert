@@ -1,0 +1,307 @@
+---
+title: "02.14_Modeling"
+author: "Zo Kupelian"
+date: "2026-12-01"
+output: pdf_document
+---
+
+Make big table of all the covariates and positivity
+- Final table will have relevant covariates going into the model
+
+
+
+Linearity assessment, whatever that means
+
+
+
+Univariable model for each, pick the one with the lowest AIC and put that in the 
+final documentation
+- Do LRTs for iterating through the models that result here
+
+Full model, some of the months are significant and some aren’t. Do a chunk test on the entire collection_month variable, 
+- Single binary Wald tests, but do a LRT on the entire month_collection variable
+- Same thing with area, two predictors from the area variable
+
+May choose to keep things out of face validity, like I definitely need location, even if it doesn’t come back significant
+
+# libraries
+```{r, warning = FALSE}
+pacman::p_load(
+  glmnet,
+  dplyr,
+  tidyverse,
+  glmnet
+)
+```
+
+#load in and wrangle data a little
+```{r}
+#load in the data
+FET_final <- read.csv("FET_final.csv")
+
+#categorical variables to factors
+FET_final <- FET_final %>%
+  mutate(
+    month_name = factor(month_name),
+    season = factor(season)
+  )
+```
+
+Establishing clusters
+
+```{r}
+#create cluster variable based on where/when the ticks were collected
+FET_final <- FET_final %>%
+  group_by(collection_date, latitude, longitude) %>%
+  mutate(cluster = cur_group_id()) %>%
+  ungroup()
+
+length(unique(FET_final$cluster))
+
+single_tick_clusters <- FET_final %>%
+  group_by(cluster) %>%
+  summarize(count = n(), .groups = 'drop') %>%
+  filter(count == 1)
+
+multiple_tick_clusters <- FET_final %>%
+  group_by(cluster) %>%
+  summarize(count = n(), .groups = 'drop') %>%
+  filter(count > 1)
+
+single_tick_clusters
+multiple_tick_clusters
+```
+4,095 single tick collections, remaining 905 ticks were collected alongside at
+least one other tick, indicating dragging, not mailed in.
+
+Going to make it so that we're only using the single tick collection ones
+
+# only singles
+```{r}
+FET_single <- FET_final %>%
+  filter(cluster %in% single_tick_clusters$cluster)
+```
+
+Now, I need to do univariable logistic regression analyses.
+
+```{r}
+# List of predictors to test
+predictors <- c(
+  "collection_month", "collection_year",
+  "latitude", "longitude",
+  "temperature_mean", "temperature_max", "temperature_min",
+  "humidity_mean", "precipitation_sum", "rain_sum", "snowfall_sum",
+  "precipitation_hours", "NDVI_score"
+)
+
+# Run univariable logistic regression for each predictor
+univariable_results <- data.frame(
+  Predictor = character(),
+  Coefficient = numeric(),
+  SE = numeric(),
+  Z_value = numeric(),
+  P_value = numeric(),
+  OR = numeric(),
+  CI_lower = numeric(),
+  CI_upper = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for (pred in predictors) {
+  formula <- as.formula(paste("was_it_positive ~", pred))
+  model <- glm(formula, data = FET_single, family = binomial(link = "logit"))
+  
+  coef_table <- coef(summary(model))
+  # Get the second row (first row is intercept)
+  coef_row <- coef_table[2, ]
+  
+  or <- exp(coef_row[1])
+  ci_lower <- exp(coef_row[1] - 1.96 * coef_row[2])
+  ci_upper <- exp(coef_row[1] + 1.96 * coef_row[2])
+  
+  univariable_results <- rbind(univariable_results, data.frame(
+    Predictor = pred,
+    Coefficient = round(coef_row[1], 4),
+    SE = round(coef_row[2], 4),
+    Z_value = round(coef_row[3], 4),
+    P_value = round(coef_row[4], 4),
+    OR = round(or, 4),
+    CI_lower = round(ci_lower, 4),
+    CI_upper = round(ci_upper, 4)
+  ))
+}
+
+univariable_results
+```
+
+Make a null model, then a model with all the predictors to select from
+
+```{r}
+# Start with a null model
+null_model <- glm(was_it_positive ~ 1, data = FET_single, family = binomial(link = "logit"))
+
+# Fit a model with all predictors
+full_formula <- as.formula(paste("was_it_positive ~", paste(predictors, collapse = " + ")))
+full_model <- glm(full_formula, data = FET_single, family = binomial(link = "logit"))
+
+# Stepwise selection (bidirectional)
+stepped_model <- step(null_model, scope = list(lower = null_model, upper = full_model), 
+                       direction = "both", trace = 0)
+
+# View the formula selected by AIC
+summary(stepped_model)
+```
+
+# LASSO prep
+
+```{r}
+# Create design matrix with dummies for collection_month
+X <- model.matrix(~ collection_month + collection_year + 
+                     latitude + longitude +
+                     temperature_mean + temperature_max + temperature_min +
+                     humidity_mean + precipitation_sum + rain_sum + snowfall_sum +
+                     precipitation_hours + NDVI_score - 1, 
+                   data = FET_single)
+
+# Create penalty.factor vector
+# Identify which columns correspond to collection_month dummies
+month_cols <- grepl("^collection_month", colnames(X))
+
+# Set penalty factor: 0 for month dummies (not penalized), 1 for all others
+penalty_factors <- ifelse(month_cols, 0, 1)
+
+# Extract response
+y <- FET_single$was_it_positive
+
+# Fit LASSO with cross-validation, using penalty.factor
+lasso_cv <- cv.glmnet(X, y, family = "binomial", alpha = 1, nfolds = 10, 
+                       penalty.factor = penalty_factors)
+
+# View lambda values
+plot(lasso_cv)
+
+# Extract coefficients at optimal lambda
+lasso_coef <- coef(lasso_cv, s = "lambda.1se")
+print(lasso_coef)
+```
+
+Selected LASSO covars
+
+```{r}
+# Get non-zero coefficients (excluding intercept)
+selected_vars_raw <- rownames(lasso_coef)[which(lasso_coef[, 1] != 0)][-1]  # Remove intercept
+
+# Check if any collection_month dummy is in the selected variables
+month_dummies_selected <- selected_vars_raw[grepl("^collection_month", selected_vars_raw)]
+
+# Build final variable list
+if (length(month_dummies_selected) > 0) {
+  # If any month dummy was selected, include the entire collection_month factor
+  selected_vars <- c(setdiff(selected_vars_raw, month_dummies_selected), "collection_month")
+} else {
+  selected_vars <- selected_vars_raw
+}
+
+print("LASSO-selected variables (collection_month treated as a unit):")
+print(selected_vars)
+```
+
+# Selected LASSO vars
+
+```{r}
+# selected_vars now includes "collection_month" as a whole (if selected) or specific numeric variables
+print("Selected variables:")
+print(selected_vars)
+
+# Build formula—collection_month will be treated as a factor
+refined_formula <- as.formula(paste("was_it_positive ~", paste(selected_vars, collapse = " + ")))
+
+print("Refined model formula:")
+print(refined_formula)
+
+# Fit the refined model using the full dataset
+refined_model <- glm(refined_formula, data = FET_single, family = binomial(link = "logit"))
+
+summary(refined_model)
+```
+
+Train/test split
+
+```{r}
+set.seed(121)  # For reproducibility
+
+# Create 80/20 split
+train_idx <- sample(1:nrow(FET_single), size = round(0.8 * nrow(FET_single)), replace = FALSE)
+train_data <- FET_single[train_idx, ]
+test_data <- FET_single[-train_idx, ]
+
+print(paste("Training set size:", nrow(train_data)))
+print(paste("Test set size:", nrow(test_data)))
+
+# Refit refined model on training data only
+refined_model_train <- glm(refined_formula, data = train_data, family = binomial(link = "logit"))
+
+summary(refined_model_train)
+```
+
+Sensitivity and specificity
+```{r}
+# Predict on test set (probability)
+test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
+
+# Try different thresholds and compute sensitivity/specificity
+thresholds <- seq(0.1, 0.9, by = 0.1)
+
+test_performance <- data.frame(
+  Threshold = numeric(),
+  Sensitivity = numeric(),
+  Specificity = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for (thresh in thresholds) {
+  pred_class <- ifelse(test_pred_prob >= thresh, 1, 0)
+  
+  tp <- sum(pred_class == 1 & test_data$was_it_positive == 1)
+  fn <- sum(pred_class == 0 & test_data$was_it_positive == 1)
+  tn <- sum(pred_class == 0 & test_data$was_it_positive == 0)
+  fp <- sum(pred_class == 1 & test_data$was_it_positive == 0)
+  
+  sensitivity <- tp / (tp + fn)
+  specificity <- tn / (tn + fp)
+  
+  test_performance <- rbind(test_performance, data.frame(
+    Threshold = thresh,
+    Sensitivity = round(sensitivity, 4),
+    Specificity = round(specificity, 4)
+  ))
+}
+
+print("Test Set Performance Across Thresholds:")
+print(test_performance)
+```
+
+```{r}
+library(pROC)
+
+# Calculate ROC and AUC
+roc_obj <- roc(test_data$was_it_positive, test_pred_prob)
+
+plot(roc_obj, main = "ROC Curve - Test Set Predictions")
+auc_value <- auc(roc_obj)
+print(paste("AUC:", round(auc_value, 4)))
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+

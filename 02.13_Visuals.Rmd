@@ -114,8 +114,6 @@ year_plot <- ggplot(year_summary, aes(x = factor(collection_year),
   geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), 
                 width = 0.2, color = "black", linewidth = 0.8) +
   geom_point(size = 3, color = "steelblue") +
-  geom_text(aes(label = paste0(round(proportion_positive * 100, 1), "%")), 
-            vjust = -1.2, size = 3.5) +
   labs(
     title = "Proportion of Lyme-Positive Ticks by Collection Year",
     x = "Collection Year",
@@ -131,8 +129,6 @@ month_plot <- ggplot(month_summary, aes(x = factor(collection_month),
   geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), 
                 width = 0.2, color = "black", linewidth = 0.8) +
   geom_point(size = 3, color = "coral") +
-  geom_text(aes(label = paste0(round(proportion_positive * 100, 1), "%")), 
-            vjust = -1.2, size = 3.5) +
   labs(
     title = "Proportion of Lyme-Positive Ticks by Collection Month",
     x = "Collection Month (1=Jan, 12=Dec)",
