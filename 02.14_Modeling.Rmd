@@ -30,7 +30,8 @@ pacman::p_load(
   glmnet,
   dplyr,
   tidyverse,
-  glmnet
+  glmnet,
+  pROC
 )
 ```
 
@@ -152,80 +153,28 @@ stepped_model <- step(null_model, scope = list(lower = null_model, upper = full_
 summary(stepped_model)
 ```
 
-# LASSO prep
-
 ```{r}
-# Create design matrix with dummies for collection_month
-X <- model.matrix(~ collection_month + collection_year + 
-                     latitude + longitude +
-                     temperature_mean + temperature_max + temperature_min +
-                     humidity_mean + precipitation_sum + rain_sum + snowfall_sum +
-                     precipitation_hours + NDVI_score - 1, 
-                   data = FET_single)
+# Get the formula from the stepped model
+stepped_formula <- formula(stepped_model)
 
-# Create penalty.factor vector
-# Identify which columns correspond to collection_month dummies
-month_cols <- grepl("^collection_month", colnames(X))
+print("AIC-selected model formula:")
+print(stepped_formula)
 
-# Set penalty factor: 0 for month dummies (not penalized), 1 for all others
-penalty_factors <- ifelse(month_cols, 0, 1)
+# Extract variable names (excluding intercept)
+selected_vars <- attr(terms(stepped_model), "term.labels")
 
-# Extract response
-y <- FET_single$was_it_positive
-
-# Fit LASSO with cross-validation, using penalty.factor
-lasso_cv <- cv.glmnet(X, y, family = "binomial", alpha = 1, nfolds = 10, 
-                       penalty.factor = penalty_factors)
-
-# View lambda values
-plot(lasso_cv)
-
-# Extract coefficients at optimal lambda
-lasso_coef <- coef(lasso_cv, s = "lambda.1se")
-print(lasso_coef)
-```
-
-Selected LASSO covars
-
-```{r}
-# Get non-zero coefficients (excluding intercept)
-selected_vars_raw <- rownames(lasso_coef)[which(lasso_coef[, 1] != 0)][-1]  # Remove intercept
-
-# Check if any collection_month dummy is in the selected variables
-month_dummies_selected <- selected_vars_raw[grepl("^collection_month", selected_vars_raw)]
-
-# Build final variable list
-if (length(month_dummies_selected) > 0) {
-  # If any month dummy was selected, include the entire collection_month factor
-  selected_vars <- c(setdiff(selected_vars_raw, month_dummies_selected), "collection_month")
-} else {
-  selected_vars <- selected_vars_raw
-}
-
-print("LASSO-selected variables (collection_month treated as a unit):")
-print(selected_vars)
-```
-
-# Selected LASSO vars
-
-```{r}
-# selected_vars now includes "collection_month" as a whole (if selected) or specific numeric variables
 print("Selected variables:")
 print(selected_vars)
-
-# Build formula—collection_month will be treated as a factor
-refined_formula <- as.formula(paste("was_it_positive ~", paste(selected_vars, collapse = " + ")))
-
-print("Refined model formula:")
-print(refined_formula)
-
+```
+Refined model
+```{r}
 # Fit the refined model using the full dataset
-refined_model <- glm(refined_formula, data = FET_single, family = binomial(link = "logit"))
+refined_model <- glm(stepped_formula, data = FET_single, family = binomial(link = "logit"))
 
 summary(refined_model)
 ```
 
-Train/test split
+# Train/Test
 
 ```{r}
 set.seed(121)  # For reproducibility
@@ -237,14 +186,19 @@ test_data <- FET_single[-train_idx, ]
 
 print(paste("Training set size:", nrow(train_data)))
 print(paste("Test set size:", nrow(test_data)))
+```
 
+Refit the refined model on the training data
+
+```{r}
 # Refit refined model on training data only
-refined_model_train <- glm(refined_formula, data = train_data, family = binomial(link = "logit"))
+refined_model_train <- glm(stepped_formula, data = train_data, family = binomial(link = "logit"))
 
 summary(refined_model_train)
 ```
 
-Sensitivity and specificity
+# Test
+
 ```{r}
 # Predict on test set (probability)
 test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
@@ -279,24 +233,26 @@ for (thresh in thresholds) {
 
 print("Test Set Performance Across Thresholds:")
 print(test_performance)
-```
 
-```{r}
-library(pROC)
-
-# Calculate ROC and AUC
+# Calculate ROC curve and AUC
 roc_obj <- roc(test_data$was_it_positive, test_pred_prob)
-
-plot(roc_obj, main = "ROC Curve - Test Set Predictions")
 auc_value <- auc(roc_obj)
+
 print(paste("AUC:", round(auc_value, 4)))
+
+# Plot ROC curve
+plot(roc_obj, 
+     main = "ROC Curve - Test Set Predictions",
+     xlab = "1 - Specificity",
+     ylab = "Sensitivity",
+     col = "steelblue",
+     lwd = 2)
+abline(a = 0, b = 1, lty = 2, col = "gray")  # Diagonal reference line
+legend("bottomright", 
+       legend = paste("AUC =", round(auc_value, 4)),
+       bty = "n",
+       cex = 1.2)
 ```
-
-
-
-
-
-
 
 
 
