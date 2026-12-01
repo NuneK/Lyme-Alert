@@ -5,21 +5,6 @@ date: "2026-12-01"
 output: pdf_document
 ---
 
-Make big table of all the covariates and positivity
-- Final table will have relevant covariates going into the model
-
-Linearity assessment of the continuous variables
-
-Univariable model for each, pick the one with the lowest AIC and put that in the 
-final documentation
-- Do LRTs for iterating through the models that result here
-
-Full model, some of the months are significant and some aren’t. Do a chunk test on the entire collection_month variable, 
-- Single binary Wald tests, but do a LRT on the entire month_collection variable
-- Same thing with area, two predictors from the area variable
-
-May choose to keep things out of face validity, like I definitely need location, even if it doesn’t come back significant
-
 # libraries
 ```{r, warning = FALSE}
 pacman::p_load(
@@ -27,7 +12,10 @@ pacman::p_load(
   dplyr,
   tidyverse,
   glmnet,
-  pROC
+  pROC,
+  car,
+  ResourceSelection,
+  gtsummary
 )
 ```
 
@@ -79,59 +67,7 @@ FET_single <- FET_final %>%
   filter(cluster %in% single_tick_clusters$cluster)
 ```
 
-Now, I need to do univariable logistic regression analyses.
-
-```{r}
-# List of predictors to test
-predictors <- c(
-  "collection_month", "collection_year",
-  "latitude", "longitude",
-  "temperature_mean", "temperature_max", "temperature_min",
-  "humidity_mean", "precipitation_sum", "rain_sum", "snowfall_sum",
-  "precipitation_hours", "NDVI_score"
-)
-
-# Run univariable logistic regression for each predictor
-univariable_results <- data.frame(
-  Predictor = character(),
-  Coefficient = numeric(),
-  SE = numeric(),
-  Z_value = numeric(),
-  P_value = numeric(),
-  OR = numeric(),
-  CI_lower = numeric(),
-  CI_upper = numeric(),
-  stringsAsFactors = FALSE
-)
-
-for (pred in predictors) {
-  formula <- as.formula(paste("was_it_positive ~", pred))
-  model <- glm(formula, data = FET_single, family = binomial(link = "logit"))
-  
-  coef_table <- coef(summary(model))
-  # Get the second row (first row is intercept)
-  coef_row <- coef_table[2, ]
-  
-  or <- exp(coef_row[1])
-  ci_lower <- exp(coef_row[1] - 1.96 * coef_row[2])
-  ci_upper <- exp(coef_row[1] + 1.96 * coef_row[2])
-  
-  univariable_results <- rbind(univariable_results, data.frame(
-    Predictor = pred,
-    Coefficient = round(coef_row[1], 4),
-    SE = round(coef_row[2], 4),
-    Z_value = round(coef_row[3], 4),
-    P_value = round(coef_row[4], 4),
-    OR = round(or, 4),
-    CI_lower = round(ci_lower, 4),
-    CI_upper = round(ci_upper, 4)
-  ))
-}
-
-univariable_results
-```
-
-# Precip, swath to coarsen coords
+# Coarsening coordinate and precipitation data
 
 ```{r}
 # Create binary precipitation indicator
@@ -159,10 +95,10 @@ print(table(FET_single$collection_month))
 print(table(FET_single$precip_yn))
 ```
 
-# Univariable logistic regression with AIC selection
+# Univariable logistic regression with AIC
 
 ```{r}
-# Updated list of predictors (area forced in later, but included here for univariable AIC)
+# Updated list of predictors (using coarsened/factorized variables, no lat/long or individual precip variables)
 predictors <- c(
   "collection_month", "collection_year", "area",
   "temperature_mean", "temperature_max", "temperature_min",
@@ -212,15 +148,36 @@ print("Univariable Logistic Regression Results (sorted by AIC):")
 print(univariable_results[order(univariable_results$AIC), ])
 ```
 
-# Assess linearity of logit for continuous variables
+Looks like I'm just excluding collection_year based on this. I really want to
+include precipitation somehow, and area has to be included. Humidity might be
+something to exclude.
+
+```{r}
+predictors_final <- c(
+  "collection_month", "area",
+  "temperature_mean", "temperature_max", "temperature_min",
+  "humidity_mean", "precip_yn", "NDVI_score"
+)
+```
+
+# Assess linearity of continuous variables
 
 ```{r}
 # Continuous variables to assess for linearity
-continuous_vars <- c("collection_year", "temperature_mean", "temperature_max", 
-                     "temperature_min", "humidity_mean", "NDVI_score")
+continuous_vars <- c("temperature_mean", "temperature_max", "temperature_min", 
+                     "humidity_mean", "NDVI_score")
 
 # Create linearity plots
 par(mfrow = c(2, 3))
+
+linearity_summary <- data.frame(
+  Variable = character(),
+  Linear_AIC = numeric(),
+  Quad_AIC = numeric(),
+  Delta_AIC = numeric(),
+  Recommendation = character(),
+  stringsAsFactors = FALSE
+)
 
 for (var in continuous_vars) {
   # Fit linear term
@@ -244,33 +201,316 @@ for (var in continuous_vars) {
                          type = "response",
                          se.fit = TRUE)
   
-  plot(FET_single[[var]], FET_single$was_it_positive, 
-       main = paste(var, "\nLinear AIC:", round(AIC(model_linear), 1), 
-                    "| Quad AIC:", round(AIC(model_quad), 1)),
-       xlab = var, ylab = "P(Lyme+)",
-       col = rgb(0, 0, 0, 0.1), pch = 16)
+  # Determine recommendation based on AIC difference
+  linear_aic <- AIC(model_linear)
+  quad_aic <- AIC(model_quad)
+  delta_aic <- linear_aic - quad_aic
   
-  lines(x_range, pred_linear$fit, col = "blue", lwd = 2)
+  if (delta_aic > 10) {
+    recommendation <- "QUADRATIC"
+  } else if (delta_aic > 5) {
+    recommendation <- "QUADRATIC (moderate)"
+  } else if (delta_aic > 2) {
+    recommendation <- "QUADRATIC (weak)"
+  } else if (delta_aic < -2) {
+    recommendation <- "LINEAR"
+  } else {
+    recommendation <- "LINEAR (either)"
+  }
+  
+  linearity_summary <- rbind(linearity_summary, data.frame(
+    Variable = var,
+    Linear_AIC = round(linear_aic, 2),
+    Quad_AIC = round(quad_aic, 2),
+    Delta_AIC = round(delta_aic, 2),
+    Recommendation = recommendation,
+    stringsAsFactors = FALSE
+  ))
+  
+  plot(FET_single[[var]], FET_single$was_it_positive, 
+       main = paste(var, "\nLinear AIC:", round(linear_aic, 1), 
+                    "| Quad AIC:", round(quad_aic, 1)),
+       xlab = var, ylab = "P(Lyme+)",
+       col = rgb(0, 0, 0, 0.1), pch = 16,
+       ylim = c(-0.1, 1.1))
+  
+  lines(x_range, pred_linear$fit, col = "blue", lwd = 2, label = "Linear")
   lines(x_range, pred_linear$fit + 1.96 * pred_linear$se.fit, col = "blue", lty = 2)
   lines(x_range, pred_linear$fit - 1.96 * pred_linear$se.fit, col = "blue", lty = 2)
 }
 
 par(mfrow = c(1, 1))
 
-print("Linearity assessment complete. Compare AIC values to decide linear vs. quadratic.")
+print("Linearity Assessment Summary:")
+print(linearity_summary)
+
+print("\nInterpretation:")
+print("Delta AIC = Linear AIC - Quad AIC")
+print("Positive delta = quadratic is better (lower AIC)")
+print("Negative delta = linear is better (lower AIC)")
 ```
 
-Only for collection year is the linear fit better. So, I should use a quadratic
-fit for all of the other continuous variables.
+Temperature mean has the lowest AIC of the temperature variables, I'll keep that
+one.
 
-# Stepwise Selection with Quadratic Terms and Area Forced In
+Final predictor set for model formula:
+- collection_month + area + temperature_mean + I(temperature_mean^2) + 
+humidity_mean + I(humidity_mean^2) + precip_yn + NDVI_score + I(NDVI_score^2)
 
-Area is relevant even though it didn't come back significant.
+# Model formula and fit on the full FET_single
 
+```{r}
+# Set collection_month = 5 as the reference category (most observations)
+FET_single$collection_month <- relevel(FET_single$collection_month, ref = "5")
 
+# Build model formula with:
+# - Categorical variables (kept whole): collection_month, area, precip_yn
+# - Continuous variables with quadratic terms: temperature_mean, humidity_mean, NDVI_score
+# - area is forced in as biologically significant
 
+model_formula <- as.formula(
+  "was_it_positive ~ area + collection_month + 
+   temperature_mean + I(temperature_mean^2) + 
+   humidity_mean + I(humidity_mean^2) + 
+   precip_yn + 
+   NDVI_score + I(NDVI_score^2)"
+)
 
+print("Model Formula:")
+print(model_formula)
 
+# Fit the model on full FET_single data
+refined_model_full <- glm(model_formula, 
+                          data = FET_single, 
+                          family = binomial(link = "logit"))
 
+# Display summary
+summary(refined_model_full)
+```
 
+# VIF diagnostic check
+
+```{r}
+# Calculate VIF for the fitted model
+vif_results <- vif(refined_model_full)
+
+print("Variance Inflation Factors:")
+print(vif_results)
+
+# Check if vif_results is a matrix or vector
+if (is.matrix(vif_results)) {
+  vif_summary <- data.frame(
+    Predictor = rownames(vif_results),
+    VIF = round(vif_results[, "GVIF^(1/(2*Df))"], 2)  # Adjusted GVIF for factors
+  )
+} else {
+  vif_summary <- data.frame(
+    Predictor = names(vif_results),
+    VIF = round(vif_results, 2)
+  )
+}
+
+print("\nVIF Summary (sorted by VIF):")
+print(vif_summary[order(vif_summary$VIF, decreasing = TRUE), ])
+
+print("\nInterpretation:")
+print("VIF < 5: Generally acceptable")
+print("VIF 5-10: Moderate multicollinearity")
+print("VIF > 10: Problematic multicollinearity")
+```
+
+Not surprising to see colinearity between the quadratic terms and their linear
+versions. Humidity is borderline concerning, again might want to exclude.
+
+# Train/Test
+
+```{r}
+set.seed(1201)
+
+# Create 80/20 split
+train_idx <- sample(1:nrow(FET_single), size = round(0.8 * nrow(FET_single)), replace = FALSE)
+train_data <- FET_single[train_idx, ]
+test_data <- FET_single[-train_idx, ]
+
+print(paste("Training set size:", nrow(train_data)))
+print(paste("Test set size:", nrow(test_data)))
+```
+
+## Refit model on training data only
+
+```{r}
+refined_model_train <- glm(model_formula, 
+                           data = train_data, 
+                           family = binomial(link = "logit"))
+
+summary(refined_model_train)
+```
+
+## Predict the test set
+
+```{r}
+# these are probabilities of testing positive, remember
+test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
+```
+
+## AUC, ROC
+
+```{r}
+# Calculate ROC curve and AUC
+roc_obj <- roc(test_data$was_it_positive, test_pred_prob)
+auc_value <- auc(roc_obj)
+
+print(paste("AUC:", round(auc_value, 4)))
+
+# Plot ROC curve
+plot(roc_obj, 
+     main = "ROC Curve - Test Set Predictions",
+     xlab = "1 - Specificity",
+     ylab = "Sensitivity",
+     col = "steelblue",
+     lwd = 2)
+abline(a = 0, b = 1, lty = 2, col = "gray")
+legend("bottomright", 
+       legend = paste("AUC =", round(auc_value, 4)),
+       bty = "n",
+       cex = 1.2)
+```
+
+## H-L GOF test
+
+```{r}
+# Hosmer-Lemeshow test on test set predictions
+hl_test <- hoslem.test(test_data$was_it_positive, test_pred_prob)
+
+print(hl_test)
+
+# Interpretation
+if (hl_test$p.value > 0.05) {
+  print("Good model fit (p > 0.05) - model predictions well-calibrated")
+} else {
+  print("Poor model fit (p < 0.05) - model may not be well-calibrated")
+}
+```
+# LRTs for model refinement
+
+```{r}
+# Full model (already fitted)
+# refined_model_full
+
+# Test 1: Remove NDVI variables (both non-significant)
+model_no_ndvi <- glm(
+  was_it_positive ~ area + collection_month + 
+    temperature_mean + I(temperature_mean^2) + 
+    humidity_mean + I(humidity_mean^2) + 
+    precip_yn,
+  data = FET_single,
+  family = binomial(link = "logit")
+)
+
+lrt_ndvi <- anova(model_no_ndvi, refined_model_full, test = "Chisq")
+print("LRT: Full Model vs. Model without NDVI")
+print(lrt_ndvi)
+
+# Test 2: Remove temperature variables (marginal significance)
+model_no_temp <- glm(
+  was_it_positive ~ area + collection_month + 
+    humidity_mean + I(humidity_mean^2) + 
+    precip_yn + 
+    NDVI_score + I(NDVI_score^2),
+  data = FET_single,
+  family = binomial(link = "logit")
+)
+
+lrt_temp <- anova(model_no_temp, refined_model_full, test = "Chisq")
+print("\nLRT: Full Model vs. Model without Temperature")
+print(lrt_temp)
+
+# Test 3: Remove precipitation (non-significant)
+model_no_precip <- glm(
+  was_it_positive ~ area + collection_month + 
+    temperature_mean + I(temperature_mean^2) + 
+    humidity_mean + I(humidity_mean^2) + 
+    NDVI_score + I(NDVI_score^2),
+  data = FET_single,
+  family = binomial(link = "logit")
+)
+
+lrt_precip <- anova(model_no_precip, refined_model_full, test = "Chisq")
+print("\nLRT: Full Model vs. Model without Precip_yn")
+print(lrt_precip)
+
+# Test 4: Remove area (non-significant, but biologically relevant)
+model_no_area <- glm(
+  was_it_positive ~ collection_month + 
+    temperature_mean + I(temperature_mean^2) + 
+    humidity_mean + I(humidity_mean^2) + 
+    precip_yn + 
+    NDVI_score + I(NDVI_score^2),
+  data = FET_single,
+  family = binomial(link = "logit")
+)
+
+lrt_area <- anova(model_no_area, refined_model_full, test = "Chisq")
+print("\nLRT: Full Model vs. Model without Area")
+print(lrt_area)
+```
+
+Removing any of them doesn't signficantly reduce the model fit, so that's something
+
+# Tables
+
+```{r}
+library(gtsummary)
+
+# Create Table 1: Summary of covariates by Lyme positivity status
+table1 <- FET_single %>%
+  select(
+    was_it_positive,
+    collection_month,
+    area,
+    temperature_mean,
+    humidity_mean,
+    precip_yn,
+    NDVI_score
+  ) %>%
+  mutate(
+    was_it_positive = factor(was_it_positive, 
+                             levels = c(0, 1),
+                             labels = c("Negative", "Positive"))
+  ) %>%
+  tbl_summary(
+    by = was_it_positive,
+    missing = "no",
+    label = list(
+      collection_month ~ "Collection Month",
+      area ~ "Area (Latitude Swath)",
+      temperature_mean ~ "Temperature Mean (°C)",
+      humidity_mean ~ "Humidity Mean (%)",
+      precip_yn ~ "Precipitation (Yes)",
+      NDVI_score ~ "NDVI Score"
+    ),
+    type = list(
+      collection_month ~ "categorical",
+      area ~ "categorical",
+      precip_yn ~ "categorical",
+      temperature_mean ~ "continuous",
+      humidity_mean ~ "continuous",
+      NDVI_score ~ "continuous"
+    ),
+    statistic = list(
+      all_continuous() ~ "{mean} ({sd})",
+      all_categorical() ~ "{n} ({p}%)"
+    )
+  ) %>%
+  add_overall(last = TRUE) %>%
+  modify_header(label ~ "**Covariate**") %>%
+  modify_spanning_header(c("stat_1", "stat_2") ~ "**Lyme Status**")
+
+print(table1)
+
+# Optional: Save as Word document
+table1 %>%
+  as_flex_table() %>%
+  flextable::save_as_docx(path = "Table1_Covariates.docx")
+```
 
