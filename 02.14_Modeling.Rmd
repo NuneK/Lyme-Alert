@@ -460,8 +460,6 @@ Removing any of them doesn't signficantly reduce the model fit, so that's someth
 # Tables
 
 ```{r}
-library(gtsummary)
-
 # Create Table 1: Summary of covariates by Lyme positivity status
 table1 <- FET_single %>%
   select(
