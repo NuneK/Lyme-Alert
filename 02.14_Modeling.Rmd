@@ -8,11 +8,7 @@ output: pdf_document
 Make big table of all the covariates and positivity
 - Final table will have relevant covariates going into the model
 
-
-
-Linearity assessment, whatever that means
-
-
+Linearity assessment of the continuous variables
 
 Univariable model for each, pick the one with the lowest AIC and put that in the 
 final documentation
@@ -137,148 +133,139 @@ univariable_results
 
 # Precip, swath to coarsen coords
 
-Precipitation yes/no
 ```{r}
-FET_single$precip_yn <- as.numeric(FET_single$precipitation_sum > 0)
-```
+# Create binary precipitation indicator
+FET_single$precip_yn <- as.factor(as.numeric(FET_single$precipitation_sum > 0))
 
-New Hampshire Swaths
-```{r}
-# Define NH latitude bounds (south to north)
+# Define NH latitude bounds and create area variable (three latitude swaths)
 nh_lat_min <- 42.7
 nh_lat_max <- 45.3
 
-# Calculate breakpoints for three equal pieces
 break1 <- nh_lat_min + (nh_lat_max - nh_lat_min) / 3
 break2 <- nh_lat_min + 2 * (nh_lat_max - nh_lat_min) / 3
 
-# Create the area column (0, 1, or 2)
 FET_single$area <- cut(FET_single$latitude, 
                        breaks = c(-Inf, break1, break2, Inf), 
-                       labels = c(0, 1, 2),
+                       labels = c("0", "1", "2"),
                        right = FALSE)
-FET_single$area <- as.numeric(as.character(FET_single$area))
+FET_single$area <- as.factor(FET_single$area)
+
+# Coarsen and factorize collection_month
+FET_single$collection_month <- as.factor(FET_single$collection_month)
+
+print("Data preparation complete")
+print(table(FET_single$area))
+print(table(FET_single$collection_month))
+print(table(FET_single$precip_yn))
 ```
 
-
-Make a null model, then a model with all the predictors to select from
-
-```{r}
-# Start with a null model
-null_model <- glm(was_it_positive ~ 1, data = FET_single, family = binomial(link = "logit"))
-
-# Fit a model with all predictors
-full_formula <- as.formula(paste("was_it_positive ~", paste(predictors, collapse = " + ")))
-full_model <- glm(full_formula, data = FET_single, family = binomial(link = "logit"))
-
-# Stepwise selection (bidirectional)
-stepped_model <- step(null_model, scope = list(lower = null_model, upper = full_model), 
-                       direction = "both", trace = 0)
-
-# View the formula selected by AIC
-summary(stepped_model)
-```
+# Univariable logistic regression with AIC selection
 
 ```{r}
-# Get the formula from the stepped model
-stepped_formula <- formula(stepped_model)
+# Updated list of predictors (area forced in later, but included here for univariable AIC)
+predictors <- c(
+  "collection_month", "collection_year", "area",
+  "temperature_mean", "temperature_max", "temperature_min",
+  "humidity_mean", "precip_yn", "NDVI_score"
+)
 
-print("AIC-selected model formula:")
-print(stepped_formula)
-
-# Extract variable names (excluding intercept)
-selected_vars <- attr(terms(stepped_model), "term.labels")
-
-print("Selected variables:")
-print(selected_vars)
-```
-Refined model
-```{r}
-# Fit the refined model using the full dataset
-refined_model <- glm(stepped_formula, data = FET_single, family = binomial(link = "logit"))
-
-summary(refined_model)
-```
-
-# Train/Test
-
-```{r}
-set.seed(121)  # For reproducibility
-
-# Create 80/20 split
-train_idx <- sample(1:nrow(FET_single), size = round(0.8 * nrow(FET_single)), replace = FALSE)
-train_data <- FET_single[train_idx, ]
-test_data <- FET_single[-train_idx, ]
-
-print(paste("Training set size:", nrow(train_data)))
-print(paste("Test set size:", nrow(test_data)))
-```
-
-Refit the refined model on the training data
-
-```{r}
-# Refit refined model on training data only
-refined_model_train <- glm(stepped_formula, data = train_data, family = binomial(link = "logit"))
-
-summary(refined_model_train)
-```
-
-# Test
-
-```{r}
-# Predict on test set (probability)
-test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
-
-# Try different thresholds and compute sensitivity/specificity
-thresholds <- seq(0.1, 0.9, by = 0.1)
-
-test_performance <- data.frame(
-  Threshold = numeric(),
-  Sensitivity = numeric(),
-  Specificity = numeric(),
+# Run univariable logistic regression for each predictor
+univariable_results <- data.frame(
+  Predictor = character(),
+  Coefficient = numeric(),
+  SE = numeric(),
+  Z_value = numeric(),
+  P_value = numeric(),
+  OR = numeric(),
+  CI_lower = numeric(),
+  CI_upper = numeric(),
+  AIC = numeric(),
   stringsAsFactors = FALSE
 )
 
-for (thresh in thresholds) {
-  pred_class <- ifelse(test_pred_prob >= thresh, 1, 0)
+for (pred in predictors) {
+  formula <- as.formula(paste("was_it_positive ~", pred))
+  model <- glm(formula, data = FET_single, family = binomial(link = "logit"))
   
-  tp <- sum(pred_class == 1 & test_data$was_it_positive == 1)
-  fn <- sum(pred_class == 0 & test_data$was_it_positive == 1)
-  tn <- sum(pred_class == 0 & test_data$was_it_positive == 0)
-  fp <- sum(pred_class == 1 & test_data$was_it_positive == 0)
+  coef_table <- coef(summary(model))
+  # Get the second row (first row is intercept)
+  coef_row <- coef_table[2, ]
   
-  sensitivity <- tp / (tp + fn)
-  specificity <- tn / (tn + fp)
+  or <- exp(coef_row[1])
+  ci_lower <- exp(coef_row[1] - 1.96 * coef_row[2])
+  ci_upper <- exp(coef_row[1] + 1.96 * coef_row[2])
   
-  test_performance <- rbind(test_performance, data.frame(
-    Threshold = thresh,
-    Sensitivity = round(sensitivity, 4),
-    Specificity = round(specificity, 4)
+  univariable_results <- rbind(univariable_results, data.frame(
+    Predictor = pred,
+    Coefficient = round(coef_row[1], 4),
+    SE = round(coef_row[2], 4),
+    Z_value = round(coef_row[3], 4),
+    P_value = round(coef_row[4], 4),
+    OR = round(or, 4),
+    CI_lower = round(ci_lower, 4),
+    CI_upper = round(ci_upper, 4),
+    AIC = round(AIC(model), 4)
   ))
 }
 
-print("Test Set Performance Across Thresholds:")
-print(test_performance)
-
-# Calculate ROC curve and AUC
-roc_obj <- roc(test_data$was_it_positive, test_pred_prob)
-auc_value <- auc(roc_obj)
-
-print(paste("AUC:", round(auc_value, 4)))
-
-# Plot ROC curve
-plot(roc_obj, 
-     main = "ROC Curve - Test Set Predictions",
-     xlab = "1 - Specificity",
-     ylab = "Sensitivity",
-     col = "steelblue",
-     lwd = 2)
-abline(a = 0, b = 1, lty = 2, col = "gray")  # Diagonal reference line
-legend("bottomright", 
-       legend = paste("AUC =", round(auc_value, 4)),
-       bty = "n",
-       cex = 1.2)
+print("Univariable Logistic Regression Results (sorted by AIC):")
+print(univariable_results[order(univariable_results$AIC), ])
 ```
+
+# Assess linearity of logit for continuous variables
+
+```{r}
+# Continuous variables to assess for linearity
+continuous_vars <- c("collection_year", "temperature_mean", "temperature_max", 
+                     "temperature_min", "humidity_mean", "NDVI_score")
+
+# Create linearity plots
+par(mfrow = c(2, 3))
+
+for (var in continuous_vars) {
+  # Fit linear term
+  formula_linear <- as.formula(paste("was_it_positive ~", var))
+  model_linear <- glm(formula_linear, data = FET_single, family = binomial(link = "logit"))
+  
+  # Fit quadratic term
+  formula_quad <- as.formula(paste("was_it_positive ~ poly(", var, ", 2)"))
+  model_quad <- glm(formula_quad, data = FET_single, family = binomial(link = "logit"))
+  
+  # Create prediction data frame with correct column name
+  x_range <- seq(min(FET_single[[var]], na.rm = TRUE), 
+                 max(FET_single[[var]], na.rm = TRUE), 
+                 length.out = 100)
+  
+  newdata_df <- data.frame(x_range)
+  names(newdata_df) <- var
+  
+  pred_linear <- predict(model_linear, 
+                         newdata = newdata_df, 
+                         type = "response",
+                         se.fit = TRUE)
+  
+  plot(FET_single[[var]], FET_single$was_it_positive, 
+       main = paste(var, "\nLinear AIC:", round(AIC(model_linear), 1), 
+                    "| Quad AIC:", round(AIC(model_quad), 1)),
+       xlab = var, ylab = "P(Lyme+)",
+       col = rgb(0, 0, 0, 0.1), pch = 16)
+  
+  lines(x_range, pred_linear$fit, col = "blue", lwd = 2)
+  lines(x_range, pred_linear$fit + 1.96 * pred_linear$se.fit, col = "blue", lty = 2)
+  lines(x_range, pred_linear$fit - 1.96 * pred_linear$se.fit, col = "blue", lty = 2)
+}
+
+par(mfrow = c(1, 1))
+
+print("Linearity assessment complete. Compare AIC values to decide linear vs. quadratic.")
+```
+
+Only for collection year is the linear fit better. So, I should use a quadratic
+fit for all of the other continuous variables.
+
+# Stepwise Selection with Quadratic Terms and Area Forced In
+
+Area is relevant even though it didn't come back significant.
 
 
 
