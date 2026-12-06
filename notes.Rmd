@@ -5,54 +5,6 @@ date: "2026-11-12"
 output: pdf_document
 ---
 
-generalizing to the ticks that people find in the wild/on themselves
-
-month is factor, not numeric!!
-run into convergence issues, do season instead
-
-maybe round the lat/lon, or make it into swaths (each tick belongs to a swath)
-
-univariable poisson for each variable individually to see
-- then look at first intended model
-- TRIPOD + REMARK for iterative + reporting
-- pick the one with lowest AIC
-
-In future work look into weather data of the week prior to collection + testing
-
-swaths to have more positive ticks per swath
-
-pick one temp
-- weather that week or something bc the data isn't randomly
-
-did it rain or did it snow as a binary variable instead of continuous
-- none, rain, or snow
-- precipitation hours
-
-leave out season
-make month factor
-
-NDVI_score is good
-
-poisson model, log offset by cluster variable is the cluster
-
-assess what the clusters look like
-- how many clusters per day
-
-GO BACK TO LOGISTIC FOR PREDICTION SINCE NOT MAJORITY TICK DRAGGED/CLUSTERED
-
-use logistic regression probably since it looks like many of the ticks are 
-single-tick only, rather than many ticks collected at once and we can identify
-the ones among them that tend to test positive.
-
-Make sure to emphasize in the write up that the results of the predictive model
-only (majority) apply to the ticks that people tend to be able to collect;
-the ones they find on themselves or their pets, and the ones that come up when
-dragging for ticks across New Hampshire, specifically.
-
-Also, dividing up NH into different swaths for coarseness to allow for higher
-event counts in each bin to see if Poisson is actually a good choice.
-
-
 #libraries
 ```{r}
 library(glmnet)
@@ -96,9 +48,9 @@ multiple_tick_clusters
 set.seed(1111)
 
 #create 80/20 train/test split across the whole data set
-train_indices <- sample(1:nrow(FET_final), size = 0.8 * nrow(FET_final))
-train_data <- FET_final[train_indices, ]
-test_data <- FET_final[-train_indices, ]
+train_indices <- sample(1:nrow(FET_final), size = 0.8 * nrow(FET_final)) # randomly assign 80% train data
+train_data <- FET_final[train_indices, ] #assign train
+test_data <- FET_final[-train_indices, ] #assign test
 
 X <- as.matrix(train_data[, !(colnames(train_data) %in% #exclude these variables
                               c("was_it_positive", "FET_row_id", 
@@ -106,6 +58,8 @@ X <- as.matrix(train_data[, !(colnames(train_data) %in% #exclude these variables
 y <- train_data$was_it_positive #just the outcome data
 
 #makes a bunch of lambda values by fitting Poisson LASSO for use later
+
+#fit a generalized linear model with penalized maximum likelihood
 poisson_lasso <- glmnet(X, y, 
                         family = "poisson",
                         alpha = 1,
@@ -120,7 +74,7 @@ cv_poisson <- cv.glmnet(X, y,
 
 #best one is the one that minimizes the cross-validation (CV) error. This is the
 #error between folds being done in cv.glmnet()
-best_lambda <- cv_poisson$lambda.min
+best_lambda <- cv_poisson$lambda.min #pick the smallest one
 best_lambda
 
 #plot CV path, all of the lambdas that came from cross-validation

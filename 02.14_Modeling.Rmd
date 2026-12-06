@@ -322,6 +322,8 @@ print("VIF > 10: Problematic multicollinearity")
 Not surprising to see colinearity between the quadratic terms and their linear
 versions. Humidity is borderline concerning, again might want to exclude.
 
+
+
 # Train/Test
 
 ```{r}
@@ -353,6 +355,44 @@ summary(refined_model_train)
 test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
 ```
 
+## Sens, Spec, Acc
+
+```{r}
+# Try different thresholds
+thresholds <- seq(0.1, 0.9, by = 0.1)
+
+test_performance <- data.frame(
+  Threshold = numeric(),
+  Sensitivity = numeric(),
+  Specificity = numeric(),
+  Accuracy = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for (thresh in thresholds) {
+  pred_class <- ifelse(test_pred_prob >= thresh, 1, 0)
+  
+  tp <- sum(pred_class == 1 & test_data$was_it_positive == 1)
+  fn <- sum(pred_class == 0 & test_data$was_it_positive == 1)
+  tn <- sum(pred_class == 0 & test_data$was_it_positive == 0)
+  fp <- sum(pred_class == 1 & test_data$was_it_positive == 0)
+  
+  sensitivity <- tp / (tp + fn)
+  specificity <- tn / (tn + fp)
+  accuracy <- (tp + tn) / (tp + fn + tn + fp)
+  
+  test_performance <- rbind(test_performance, data.frame(
+    Threshold = thresh,
+    Sensitivity = round(sensitivity, 4),
+    Specificity = round(specificity, 4),
+    Accuracy = round(accuracy, 4)
+  ))
+}
+
+print("Test Set Performance Across Thresholds:")
+print(test_performance)
+```
+
 ## AUC, ROC
 
 ```{r}
@@ -365,11 +405,10 @@ print(paste("AUC:", round(auc_value, 4)))
 # Plot ROC curve
 plot(roc_obj, 
      main = "ROC Curve - Test Set Predictions",
-     xlab = "1 - Specificity",
-     ylab = "Sensitivity",
+     xlab = "False Positive Rate",
+     ylab = "True Positive Rate",
      col = "steelblue",
      lwd = 2)
-abline(a = 0, b = 1, lty = 2, col = "gray")
 legend("bottomright", 
        legend = paste("AUC =", round(auc_value, 4)),
        bty = "n",
@@ -455,12 +494,67 @@ print("\nLRT: Full Model vs. Model without Area")
 print(lrt_area)
 ```
 
-Removing any of them doesn't signficantly reduce the model fit, so that's something
+```{r}
+# Function to create calibration data
+create_calibration_data <- function(actual, predicted, n_bins = 10) {
+  # Create decile bins based on predicted probability
+  df <- data.frame(actual = actual, predicted = predicted)
+  df$bin <- ntile(df$predicted, n_bins)
+  
+  # Calculate observed probability and mean predicted probability for each bin
+  calibration <- df %>%
+    group_by(bin) %>%
+    summarize(
+      predicted_prob = mean(predicted),
+      observed_prob = mean(actual),
+      n = n(),
+      .groups = "drop"
+    )
+  
+  return(calibration)
+}
+
+# Get predictions on both train and test sets
+train_pred_prob <- predict(refined_model_train, newdata = train_data, type = "response")
+test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
+
+# Create calibration data
+train_calib <- create_calibration_data(train_data$was_it_positive, train_pred_prob)
+train_calib$set <- "Training Set"
+
+test_calib <- create_calibration_data(test_data$was_it_positive, test_pred_prob)
+test_calib$set <- "Test Set"
+
+# Combine for plotting
+calib_data <- rbind(train_calib, test_calib)
+
+# Create side-by-side calibration plots
+calibration_plot <- ggplot(calib_data, aes(x = predicted_prob, y = observed_prob)) +
+  geom_point(size = 3, aes(color = set)) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "gray", linewidth = 1) +
+  facet_wrap(~set) +
+  xlim(0, 1) +
+  ylim(0, 1) +
+  labs(
+    title = "Model Calibration: Predicted vs. Observed Lyme Positivity",
+    x = "Mean Predicted Probability",
+    y = "Observed Probability",
+    color = "Data Set"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(hjust = 0.5, face = "bold")
+  ) +
+  coord_fixed()
+
+print(calibration_plot)
+```
 
 # Tables
 
 ```{r}
-# Create Table 1: Summary of covariates by Lyme positivity status
+# Create Table 1: Summary of Lyme positivity status by covariate
 table1 <- FET_single %>%
   select(
     was_it_positive,
@@ -472,6 +566,8 @@ table1 <- FET_single %>%
     NDVI_score
   ) %>%
   mutate(
+    # Reorder collection_month to chronological order (1-12)
+    collection_month = factor(collection_month, levels = as.character(1:12)),
     was_it_positive = factor(was_it_positive, 
                              levels = c(0, 1),
                              labels = c("Negative", "Positive"))
@@ -498,7 +594,8 @@ table1 <- FET_single %>%
     statistic = list(
       all_continuous() ~ "{mean} ({sd})",
       all_categorical() ~ "{n} ({p}%)"
-    )
+    ),
+    percent = "row"
   ) %>%
   add_overall(last = TRUE) %>%
   modify_header(label ~ "**Covariate**") %>%

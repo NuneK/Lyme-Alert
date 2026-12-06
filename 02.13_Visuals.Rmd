@@ -10,6 +10,7 @@ output: pdf_document
 library(dplyr)
 library(ggplot2)
 library(gridExtra)
+library(maps)
 
 # Load your data
 data <- read.csv("FET_final.csv")
@@ -115,7 +116,7 @@ year_plot <- ggplot(year_summary, aes(x = factor(collection_year),
                 width = 0.2, color = "black", linewidth = 0.8) +
   geom_point(size = 3, color = "steelblue") +
   labs(
-    title = "Proportion of Lyme-Positive Ticks by Collection Year",
+    title = "% of Lyme-Positive Ticks by Collection Year",
     x = "Collection Year",
     y = "Proportion Positive",
     subtitle = "Error bars represent 95% binomial confidence intervals"
@@ -130,7 +131,7 @@ month_plot <- ggplot(month_summary, aes(x = factor(collection_month),
                 width = 0.2, color = "black", linewidth = 0.8) +
   geom_point(size = 3, color = "coral") +
   labs(
-    title = "Proportion of Lyme-Positive Ticks by Collection Month",
+    title = "% of Lyme-Positive Ticks by Collection Month",
     x = "Collection Month (1=Jan, 12=Dec)",
     y = "Proportion Positive",
     subtitle = "Error bars represent 95% binomial confidence intervals"
@@ -148,3 +149,56 @@ combined_plot <- grid.arrange(year_plot, month_plot, nrow = 2)
 
 combined_plot
 ```
+
+```{r}
+# Get NH state boundary data
+nh_map <- map_data("state") %>%
+  filter(region == "new hampshire")
+
+# Extract NH bounding box coordinates
+nh_long_min <- min(nh_map$long)
+nh_long_max <- max(nh_map$long)
+nh_lat_min <- min(nh_map$lat)
+nh_lat_max <- max(nh_map$lat)
+
+print(paste("NH Longitude Range:", round(nh_long_min, 2), "to", round(nh_long_max, 2)))
+print(paste("NH Latitude Range:", round(nh_lat_min, 2), "to", round(nh_lat_max, 2)))
+
+# Filter FET_single to only include samples within NH bounds
+FET_single_NH <- FET_single %>%
+  filter(
+    longitude >= nh_long_min & longitude <= nh_long_max &
+    latitude >= nh_lat_min & latitude <= nh_lat_max
+  )
+
+print(paste("Samples retained within NH bounds:", nrow(FET_single)))
+
+# Get state boundary data
+states_map <- map_data("state")
+
+# Subset to just New Hampshire
+nh_map <- subset(states_map, region == "new hampshire")
+
+# Create NH map with FET_single data
+nh_distribution <- ggplot() +
+  geom_polygon(
+    data = nh_map,
+    aes(x = long, y = lat, group = group),
+    fill = "grey25",
+    color = "white"
+  ) +
+  geom_point(
+    data = FET_single_NH,
+    aes(x = longitude, y = latitude, color = factor(was_it_positive)),
+    alpha = 0.5,
+    size = 1.5
+  ) + 
+  coord_fixed(1.3) +
+  labs(
+    color = "Lyme Positive",
+    title = "Distribution of Tick Collections in New Hampshire"
+  )
+
+nh_distribution
+```
+
