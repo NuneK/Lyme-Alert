@@ -257,6 +257,44 @@ Final predictor set for model formula:
 - collection_month + area + temperature_mean + I(temperature_mean^2) + 
 humidity_mean + I(humidity_mean^2) + precip_yn + NDVI_score + I(NDVI_score^2)
 
+# Assessing linearity of the logit
+
+```{r}
+# Create logit column from the fitted model predictions
+FET_single$logit <- predict(refined_model_full, type = "link")
+
+# Continuous variables to assess
+continuous_vars <- c("temperature_mean", "humidity_mean", "NDVI_score")
+
+# Create plots for each variable
+linearity_plots <- list()
+
+for (var in continuous_vars) {
+  p <- ggplot(FET_single, aes(x = !!sym(var), y = logit)) +
+    geom_point(alpha = 0.3, size = 1) +
+    geom_smooth(aes(color = "LOWESS smooth"), 
+                method = "loess", linetype = "dashed", se = FALSE, linewidth = 1) +
+    geom_smooth(aes(color = "Linear Fit"), 
+                method = "lm", linetype = "longdash", se = FALSE, linewidth = 1) +
+    labs(
+      x = var,
+      y = "Logit(Lyme Positivity)",
+      title = paste("Linearity of the Logit:", var),
+      color = "Model"
+    ) +
+    theme_minimal() +
+    theme(plot.title = element_text(hjust = 0.5))
+  
+  linearity_plots[[var]] <- p
+}
+
+# Display plots
+linearity_plots$temperature_mean
+linearity_plots$humidity_mean
+linearity_plots$NDVI_score
+```
+
+
 # Model formula and fit on the full FET_single
 
 ```{r}
@@ -394,6 +432,52 @@ print(test_performance)
 ```
 
 ## AUC, ROC
+
+```{r}
+# Get predictions on both train and test sets
+train_pred_prob <- predict(refined_model_train, newdata = train_data, type = "response")
+test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
+
+# Calculate ROC curves and AUC
+roc_train <- roc(train_data$was_it_positive, train_pred_prob)
+roc_test <- roc(test_data$was_it_positive, test_pred_prob)
+
+auc_train <- auc(roc_train)
+auc_test <- auc(roc_test)
+
+print(paste("Training Set AUC:", round(auc_train, 4)))
+print(paste("Test Set AUC:", round(auc_test, 4)))
+
+# Plot side by side
+par(mfrow = c(1, 2))
+
+# Training set ROC
+plot(roc_train, 
+     main = "Training Set ROC Curve",
+     xlab = "False Positive Rate",
+     ylab = "True Positive Rate",
+     col = "steelblue",
+     lwd = 2)
+legend("bottomright", 
+       legend = paste("AUC =", round(auc_train, 4)),
+       bty = "n",
+       cex = 1.2)
+
+# Test set ROC
+plot(roc_test, 
+     main = "Test Set ROC Curve",
+     xlab = "False Positive Rate",
+     ylab = "True Positive Rate",
+     col = "coral",
+     lwd = 2)
+legend("bottomright", 
+       legend = paste("AUC =", round(auc_test, 4)),
+       bty = "n",
+       cex = 1.2)
+
+par(mfrow = c(1, 1))
+```
+
 
 ```{r}
 # Calculate ROC curve and AUC
@@ -553,6 +637,8 @@ print(calibration_plot)
 
 # Tables
 
+Descriptive table
+
 ```{r}
 # Create Table 1: Summary of Lyme positivity status by covariate
 table1 <- FET_single %>%
@@ -607,5 +693,40 @@ print(table1)
 table1 %>%
   as_flex_table() %>%
   flextable::save_as_docx(path = "Table1_Covariates.docx")
+```
+
+Univariable models table
+
+```{r}
+# Format univariable results for display
+univariable_table <- univariable_results %>%
+  # Create OR (95% CI) column
+  mutate(
+    `OR (95% CI)` = paste0(
+      format(round(OR, 3), nsmall = 3), 
+      " (", 
+      format(round(CI_lower, 3), nsmall = 3), 
+      "–", 
+      format(round(CI_upper, 3), nsmall = 3), 
+      ")"
+    ),
+    `P-value` = format(round(P_value, 4), nsmall = 4),
+    AIC = format(round(AIC, 2), nsmall = 2)
+  ) %>%
+  # Select and reorder columns for display
+  select(
+    Predictor,
+    `OR (95% CI)`,
+    `P-value`,
+    AIC
+  ) %>%
+  # Sort by AIC
+  arrange(as.numeric(AIC))
+
+print("Table X. Univariable Logistic Regression Results for Lyme Positivity")
+print(univariable_table)
+
+# Save as CSV for Excel formatting
+write.csv(univariable_table, "Univariable_Results.csv", row.names = FALSE)
 ```
 
