@@ -15,7 +15,6 @@ pacman::p_load(
 )
 ```
 
-
 ```{r}
 FET_clean <- read_csv("FET_clean.csv")
 
@@ -63,6 +62,3 @@ head(weather_df)
 
 write.csv(weather_df, "weather_df.csv")
 ```
-
-
-

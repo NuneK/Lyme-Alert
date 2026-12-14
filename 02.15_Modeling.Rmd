@@ -1,0 +1,349 @@
+---
+title: "02.15_Modeling"
+author: "Zo Kupelian"
+date: "2026-12-07"
+output: pdf_document
+---
+
+This is collapsing collection_month into season - otherwise, entirely the same
+as 02.14_Modeling.Rmd otherwise. Using that one for the presentation as of
+12/8/2026, but may pivot to this one if I have time.
+
+# libraries
+```{r}
+pacman::p_load(
+  glmnet,
+  dplyr,
+  tidyverse,
+  pROC,
+  car,
+  ResourceSelection,
+  gtsummary
+)
+```
+
+# get data in here
+```{r}
+FET_final <- read.csv("FET_final.csv")
+
+#establish clusters
+
+FET_final <- FET_final %>%
+  group_by(collection_date, latitude, longitude) %>%
+  mutate(cluster = cur_group_id()) %>%
+  ungroup()
+
+cluster_sizes <- FET_final %>%
+  group_by(cluster) %>%
+  summarize(count = n(), .groups = "drop")
+
+table(cluster_sizes$count == 1)
+
+single_tick_clusters <- cluster_sizes %>% filter(count == 1)
+
+FET_single <- FET_final %>%
+  filter(cluster %in% single_tick_clusters$cluster)
+
+nrow(FET_single)
+```
+
+# Coarsen variables and make collection_season
+```{r}
+# Binary precipitation indicator
+FET_single$precip_yn <- as.factor(as.numeric(FET_single$precipitation_sum > 0))
+
+# Three latitude swaths for NH
+nh_lat_min <- 42.7
+nh_lat_max <- 45.3
+break1 <- nh_lat_min + (nh_lat_max - nh_lat_min) / 3
+break2 <- nh_lat_min + 2 * (nh_lat_max - nh_lat_min) / 3
+
+FET_single$area <- cut(FET_single$latitude,
+                       breaks = c(-Inf, break1, break2, Inf),
+                       labels = c("0", "1", "2"),
+                       right = FALSE)
+FET_single$area <- as.factor(FET_single$area)
+
+# Make sure collection_date is a Date (add format = "..." if the file uses another format)
+FET_single$collection_date <- as.Date(as.character(FET_single$collection_date),
+                                      format = "%m/%d/%y")
+
+# Season from approximate solstice and equinox cutoffs
+md <- format(FET_single$collection_date, "%m-%d")
+
+FET_single$collection_season <- case_when(
+  is.na(md)                      ~ NA_character_,
+  md >= "03-20" & md <= "06-20"  ~ "Spring",
+  md >= "06-21" & md <= "09-21"  ~ "Summer",
+  md >= "09-22" & md <= "12-20"  ~ "Fall",
+  TRUE                           ~ "Winter"
+)
+
+FET_single$collection_season <- factor(FET_single$collection_season,
+                                       levels = c("Winter", "Spring", "Summer", "Fall"))
+
+# Reference = most common season
+ref_season <- names(which.max(table(FET_single$collection_season)))
+FET_single$collection_season <- relevel(FET_single$collection_season, ref = ref_season)
+
+# Checks
+print(paste("Reference season:", ref_season))
+table(FET_single$collection_season, useNA = "ifany")
+table(month = FET_single$collection_month, season = FET_single$collection_season)
+table(FET_single$precip_yn)
+table(FET_single$area)
+
+# Compare with the season column already in the file, if present
+if ("season" %in% names(FET_single)) {
+  table(file_season = FET_single$season, new_season = FET_single$collection_season)
+}
+```
+
+# univariable screen with AIC
+
+```{r}
+predictors <- c(
+  "collection_season", "collection_year", "area",
+  "temperature_mean", "temperature_max", "temperature_min",
+  "humidity_mean", "precip_yn", "NDVI_score"
+)
+
+null_model <- glm(was_it_positive ~ 1, data = FET_single, family = binomial(link = "logit"))
+
+univariable_results <- data.frame(
+  Predictor = character(),
+  AIC = numeric(),
+  LRT_p = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for (pred in predictors) {
+  m <- glm(as.formula(paste("was_it_positive ~", pred)),
+           data = FET_single, family = binomial(link = "logit"))
+  lrt_p <- anova(null_model, m, test = "Chisq")[2, "Pr(>Chi)"]
+
+  univariable_results <- rbind(univariable_results, data.frame(
+    Predictor = pred,
+    AIC = round(AIC(m), 2),
+    LRT_p = signif(lrt_p, 4)
+  ))
+}
+
+univariable_results[order(univariable_results$AIC), ]
+```
+
+# final predictor list and linearity
+
+```{r}
+predictors_final <- c("collection_season", "area", "temperature_mean",
+                      "humidity_mean", "precip_yn", "NDVI_score")
+
+continuous_vars <- c("temperature_mean", "temperature_max", "temperature_min",
+                     "humidity_mean", "NDVI_score")
+
+linearity_summary <- data.frame(
+  Variable = character(),
+  Linear_AIC = numeric(),
+  Quad_AIC = numeric(),
+  Delta_AIC = numeric(),
+  Recommendation = character(),
+  stringsAsFactors = FALSE
+)
+
+for (var in continuous_vars) {
+  m_lin  <- glm(as.formula(paste("was_it_positive ~", var)),
+                data = FET_single, family = binomial(link = "logit"))
+  m_quad <- glm(as.formula(paste("was_it_positive ~ poly(", var, ", 2)")),
+                data = FET_single, family = binomial(link = "logit"))
+
+  lin_aic  <- AIC(m_lin)
+  quad_aic <- AIC(m_quad)
+  delta    <- lin_aic - quad_aic
+
+  rec <- if (delta > 10) "QUADRATIC" else if (delta > 5) "QUADRATIC (moderate)" else
+         if (delta > 2) "QUADRATIC (weak)" else if (delta < -2) "LINEAR" else "LINEAR (either)"
+
+  linearity_summary <- rbind(linearity_summary, data.frame(
+    Variable = var,
+    Linear_AIC = round(lin_aic, 2),
+    Quad_AIC = round(quad_aic, 2),
+    Delta_AIC = round(delta, 2),
+    Recommendation = rec,
+    stringsAsFactors = FALSE
+  ))
+}
+
+linearity_summary
+```
+
+# fitting full model with season
+
+```{r}
+model_formula_season <- was_it_positive ~ area + collection_season +
+  temperature_mean + I(temperature_mean^2) +
+  humidity_mean + I(humidity_mean^2) +
+  precip_yn +
+  NDVI_score + I(NDVI_score^2)
+
+refined_season_full <- glm(model_formula_season,
+                           data = FET_single,
+                           family = binomial(link = "logit"))
+
+summary(refined_season_full)
+
+cat("AIC (season model):", round(AIC(refined_season_full), 1), "\n")
+cat("Residual deviance:", round(deviance(refined_season_full), 1),
+    "on", df.residual(refined_season_full), "df\n")
+```
+
+VIF results
+```{r}
+vif_results <- vif(refined_season_full)
+vif_results
+```
+
+# Linearity of logit
+
+```{r}
+FET_single$logit_season <- predict(refined_season_full, type = "link")
+
+continuous_vars_logit <- c("temperature_mean", "humidity_mean", "NDVI_score")
+
+linearity_plots <- list()
+
+for (var in continuous_vars_logit) {
+  p <- ggplot(FET_single, aes(x = .data[[var]], y = logit_season)) +
+    geom_point(alpha = 0.3, size = 1) +
+    geom_smooth(aes(color = "LOESS smooth"), method = "loess",
+                linetype = "dashed", se = FALSE, linewidth = 1) +
+    geom_smooth(aes(color = "Linear fit"), method = "lm",
+                linetype = "longdash", se = FALSE, linewidth = 1) +
+    labs(x = var, y = "Logit(Lyme positivity)",
+         title = paste("Linearity of the logit:", var), color = "Model") +
+    theme_minimal() +
+    theme(plot.title = element_text(hjust = 0.5))
+
+  linearity_plots[[var]] <- p
+}
+
+linearity_plots$temperature_mean
+linearity_plots$humidity_mean
+linearity_plots$NDVI_score
+```
+
+# train/test split and training fit
+
+```{r}
+set.seed(1207)
+train_idx <- sample(1:nrow(FET_single), size = round(0.8 * nrow(FET_single)), replace = FALSE)
+train_data <- FET_single[train_idx, ]
+test_data  <- FET_single[-train_idx, ]
+
+cat("Training n =", nrow(train_data), " Test n =", nrow(test_data), "\n")
+
+refined_season_train <- glm(model_formula_season,
+                            data = train_data,
+                            family = binomial(link = "logit"))
+
+summary(refined_season_train)
+```
+
+# Test set predictions and AUC
+
+```{r}
+train_pred_prob <- predict(refined_season_train, newdata = train_data, type = "response")
+test_pred_prob  <- predict(refined_season_train, newdata = test_data,  type = "response")
+
+thresholds <- seq(0.1, 0.9, by = 0.1)
+
+test_performance <- data.frame(
+  Threshold = thresholds,
+  Sensitivity = NA_real_,
+  Specificity = NA_real_,
+  Accuracy = NA_real_
+)
+
+for (i in seq_along(thresholds)) {
+  pred_class <- ifelse(test_pred_prob >= thresholds[i], 1, 0)
+  y <- test_data$was_it_positive
+
+  tp <- sum(pred_class == 1 & y == 1)
+  fn <- sum(pred_class == 0 & y == 1)
+  tn <- sum(pred_class == 0 & y == 0)
+  fp <- sum(pred_class == 1 & y == 0)
+
+  test_performance$Sensitivity[i] <- round(tp / (tp + fn), 4)
+  test_performance$Specificity[i] <- round(tn / (tn + fp), 4)
+  test_performance$Accuracy[i]    <- round((tp + tn) / (tp + fn + tn + fp), 4)
+}
+
+test_performance
+
+roc_train <- roc(train_data$was_it_positive, train_pred_prob)
+roc_test  <- roc(test_data$was_it_positive, test_pred_prob)
+
+cat("Training AUC:", round(auc(roc_train), 4), "\n")
+cat("Test AUC:", round(auc(roc_test), 4), "\n")
+
+par(mfrow = c(1, 2))
+plot(roc_train, main = "Training set ROC", col = "steelblue", lwd = 2)
+plot(roc_test,  main = "Test set ROC",     col = "coral",     lwd = 2)
+par(mfrow = c(1, 1))
+```
+
+# H-M GOF test
+
+```{r}
+hl_test <- hoslem.test(test_data$was_it_positive, test_pred_prob)
+hl_test
+
+create_calibration_data <- function(actual, predicted, n_bins = 10) {
+  df <- data.frame(actual = actual, predicted = predicted)
+  df$bin <- ntile(df$predicted, n_bins)
+  df %>%
+    group_by(bin) %>%
+    summarize(predicted_prob = mean(predicted),
+              observed_prob = mean(actual),
+              n = n(), .groups = "drop")
+}
+
+train_calib <- create_calibration_data(train_data$was_it_positive, train_pred_prob)
+train_calib$set <- "Training set"
+test_calib <- create_calibration_data(test_data$was_it_positive, test_pred_prob)
+test_calib$set <- "Test set"
+
+calib_data <- rbind(train_calib, test_calib)
+
+ggplot(calib_data, aes(x = predicted_prob, y = observed_prob, color = set)) +
+  geom_point(size = 3) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "gray") +
+  facet_wrap(~set) +
+  xlim(0, 1) + ylim(0, 1) +
+  labs(title = "Calibration: predicted vs. observed Lyme positivity",
+       x = "Mean predicted probability", y = "Observed proportion", color = "Data set") +
+  theme_minimal() +
+  theme(legend.position = "bottom",
+        plot.title = element_text(hjust = 0.5, face = "bold")) +
+  coord_fixed()
+```
+
+# LRTs on full data
+
+```{r}
+lrt_no_ndvi <- update(refined_season_full, . ~ . - NDVI_score - I(NDVI_score^2))
+lrt_no_temp <- update(refined_season_full, . ~ . - temperature_mean - I(temperature_mean^2))
+lrt_no_prec <- update(refined_season_full, . ~ . - precip_yn)
+lrt_no_area <- update(refined_season_full, . ~ . - area)
+lrt_no_seas <- update(refined_season_full, . ~ . - collection_season)
+
+anova(lrt_no_ndvi, refined_season_full, test = "Chisq")
+anova(lrt_no_temp, refined_season_full, test = "Chisq")
+anova(lrt_no_prec, refined_season_full, test = "Chisq")
+anova(lrt_no_area, refined_season_full, test = "Chisq")
+anova(lrt_no_seas, refined_season_full, test = "Chisq")
+```
+
+
+
+
+

@@ -11,6 +11,7 @@ library(dplyr)
 library(ggplot2)
 library(gridExtra)
 library(maps)
+library(patchwork)
 
 # Load your data
 data <- read.csv("FET_final.csv")
@@ -38,10 +39,25 @@ month_summary <- data %>%
 ```
 
 ```{r}
-# Define continuous variables to plot (excluding the excluded columns)
+# Define continuous variables and their display names
 continuous_vars <- c("latitude", "longitude", "temperature_mean", "temperature_max", 
                      "temperature_min", "humidity_mean", "precipitation_sum", 
                      "rain_sum", "snowfall_sum", "precipitation_hours", "NDVI_score")
+
+# Create a mapping of variable names to display names
+var_labels <- c(
+  "latitude" = "Latitude",
+  "longitude" = "Longitude",
+  "temperature_mean" = "Mean Temperature",
+  "temperature_max" = "Maximum Temperature",
+  "temperature_min" = "Minimum Temperature",
+  "humidity_mean" = "Mean Humidity",
+  "precipitation_sum" = "Total Precipitation",
+  "rain_sum" = "Total Rain",
+  "snowfall_sum" = "Total Snowfall",
+  "precipitation_hours" = "Precipitation Hours",
+  "NDVI_score" = "NDVI Score"
+)
 
 # Convert was_it_positive to a factor for better labeling
 data$positive_status <- factor(data$was_it_positive, 
@@ -55,8 +71,8 @@ for (var in continuous_vars) {
   p <- ggplot(data, aes(x = .data[[var]], fill = positive_status)) +
     geom_histogram(position = "dodge", bins = 30, alpha = 0.7) +
     labs(
-      title = paste("Distribution of", var, "by Lyme Status"),
-      x = var,
+      title = paste(var_labels[var], "by Lyme Status"),
+      x = var_labels[var],
       y = "Count",
       fill = "Status"
     ) +
@@ -66,17 +82,13 @@ for (var in continuous_vars) {
   plots_continuous[[var]] <- p
 }
 
-# View individual plots (for example)
-plots_continuous$temperature_mean
-plots_continuous$humidity_mean
-plots_continuous$precipitation_sum
-plots_continuous$NDVI_score
+# Display the 4 plots in a 2x2 grid
+(plots_continuous$temperature_mean + plots_continuous$humidity_mean) /
+(plots_continuous$precipitation_sum + plots_continuous$NDVI_score)
 ```
 
-```{r}
-library(dplyr)
-library(ggplot2)
 
+```{r}
 # Calculate binomial confidence intervals for year
 year_summary <- data %>%
   group_by(collection_year) %>%

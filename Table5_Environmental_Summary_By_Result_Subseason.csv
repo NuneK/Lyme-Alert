@@ -1,0 +1,17 @@
+Result,Subseason,N,Mean Temp (C),Mean Humidity (%),Mean Precip (mm),Mean NDVI
+positive,early_spring,56,9.91,71.2,4.51,0.56
+positive,late_spring,72,12.38,78,3.05,0.64
+positive,early_summer,76,10.28,66.8,1.49,0.6
+positive,late_summer,52,10.54,68.8,1.5,0.66
+positive,early_autumn,59,12.83,66.9,1.07,0.66
+positive,late_autumn,880,11.95,74.2,4.22,0.62
+positive,early_winter,57,11.02,73.1,3.2,0.59
+positive,late_winter,57,12.38,75.6,3.99,0.61
+negative,early_spring,117,12.3,74.7,3.37,0.62
+negative,late_spring,171,14.8,75.5,2.41,0.64
+negative,early_summer,157,13.19,70.1,2.21,0.62
+negative,late_summer,126,13.7,73.4,4.38,0.67
+negative,early_autumn,120,13.34,67.7,2.18,0.67
+negative,late_autumn,1821,13.72,72.5,3.22,0.66
+negative,early_winter,101,12.64,73.3,3.45,0.64
+negative,late_winter,173,14,73.4,3.14,0.65

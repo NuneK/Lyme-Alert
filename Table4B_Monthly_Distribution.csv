@@ -1,13 +1,9 @@
-Month,Total (N),Positive (N),Positive %,Negative (N)
-January,2,1,50%,1
-February,17,8,47.1%,9
-March,75,36,48%,39
-April,361,166,46%,195
-May,1309,366,28%,943
-June,667,158,23.7%,509
-July,329,50,15.2%,279
-August,130,19,14.6%,111
-September,112,39,34.8%,73
-October,643,294,45.7%,349
-November,424,168,39.6%,256
-December,26,4,15.4%,22
+Subseason,Total (N),Positive (N),Positive %,Negative (N)
+early_spring,173,56,32.4%,117
+late_spring,243,72,29.6%,171
+early_summer,233,76,32.6%,157
+late_summer,178,52,29.2%,126
+early_autumn,179,59,33%,120
+late_autumn,2701,880,32.6%,1821
+early_winter,158,57,36.1%,101
+late_winter,230,57,24.8%,173

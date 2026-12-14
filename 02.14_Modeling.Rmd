@@ -11,11 +11,13 @@ pacman::p_load(
   glmnet,
   dplyr,
   tidyverse,
-  glmnet,
   pROC,
   car,
   ResourceSelection,
-  gtsummary
+  gtsummary,
+  gridExtra,
+  grid,
+  patchwork
 )
 ```
 
@@ -144,8 +146,27 @@ for (pred in predictors) {
   ))
 }
 
-print("Univariable Logistic Regression Results (sorted by AIC):")
-print(univariable_results[order(univariable_results$AIC), ])
+#print("Univariable Logistic Regression Results (sorted by AIC):")
+#print(univariable_results[order(univariable_results$AIC), ])
+
+univariable_image <- univariable_results %>%
+  arrange(AIC) %>%
+  mutate(
+    `OR (95% CI)` = paste0(OR, " (", CI_lower, "–", CI_upper, ")"),
+    P_value = format(round(P_value, 4), nsmall = 4),
+    AIC = format(round(AIC, 2), nsmall = 2)
+  ) %>%
+  select(Predictor, `OR (95% CI)`, P_value, AIC)
+
+# Convert to table grob
+table_grob <- tableGrob(univariable_image, rows = NULL)
+
+# Save as image
+png(filename = "Univariable_Results.png", width = 800, height = 600, res = 100)
+grid.draw(table_grob)
+dev.off()
+
+print("Table saved as: Univariable_Results.png")
 ```
 
 Looks like I'm just excluding collection_year based on this. I really want to
@@ -257,6 +278,37 @@ Final predictor set for model formula:
 - collection_month + area + temperature_mean + I(temperature_mean^2) + 
 humidity_mean + I(humidity_mean^2) + precip_yn + NDVI_score + I(NDVI_score^2)
 
+# Model formula and fit on the full FET_single
+
+```{r}
+# Set collection_month = 5 as the reference category (most observations)
+FET_single$collection_month <- relevel(FET_single$collection_month, ref = "5")
+
+# Build model formula with:
+# - Categorical variables (kept whole): collection_month, area, precip_yn
+# - Continuous variables with quadratic terms: temperature_mean, humidity_mean, NDVI_score
+# - area is forced in as biologically significant
+
+model_formula <- as.formula(
+  "was_it_positive ~ area + collection_month + 
+   temperature_mean + I(temperature_mean^2) + 
+   humidity_mean + I(humidity_mean^2) + 
+   precip_yn + 
+   NDVI_score + I(NDVI_score^2)"
+)
+
+print("Model Formula:")
+print(model_formula)
+
+# Fit the model on full FET_single data
+refined_model_full <- glm(model_formula, 
+                          data = FET_single, 
+                          family = binomial(link = "logit"))
+
+# Display summary
+summary(refined_model_full)
+```
+
 # Assessing linearity of the logit
 
 ```{r}
@@ -294,36 +346,40 @@ linearity_plots$humidity_mean
 linearity_plots$NDVI_score
 ```
 
+display that all together
+```{r fig.width=12, fig.height=5}
+# Create logit column from the fitted model predictions
+FET_single$logit <- predict(refined_model_full, type = "link")
 
-# Model formula and fit on the full FET_single
+# Continuous variables to assess
+continuous_vars <- c("temperature_mean", "humidity_mean", "NDVI_score")
 
-```{r}
-# Set collection_month = 5 as the reference category (most observations)
-FET_single$collection_month <- relevel(FET_single$collection_month, ref = "5")
+# Create plots for each variable
+linearity_plots <- list()
 
-# Build model formula with:
-# - Categorical variables (kept whole): collection_month, area, precip_yn
-# - Continuous variables with quadratic terms: temperature_mean, humidity_mean, NDVI_score
-# - area is forced in as biologically significant
+for (var in continuous_vars) {
+  p <- ggplot(FET_single, aes(x = !!sym(var), y = logit)) +
+    geom_point(alpha = 0.3, size = 1) +
+    geom_smooth(aes(color = "LOWESS smooth"), 
+                method = "loess", linetype = "dashed", se = FALSE, linewidth = 1) +
+    geom_smooth(aes(color = "Linear Fit"), 
+                method = "lm", linetype = "longdash", se = FALSE, linewidth = 1) +
+    labs(
+      x = var,
+      y = "Logit(Lyme Positivity)",
+      title = paste(var),
+      color = "Model"
+    ) +
+    theme_minimal() +
+    theme(plot.title = element_text(hjust = 0.5))
+  
+  linearity_plots[[var]] <- p
+}
 
-model_formula <- as.formula(
-  "was_it_positive ~ area + collection_month + 
-   temperature_mean + I(temperature_mean^2) + 
-   humidity_mean + I(humidity_mean^2) + 
-   precip_yn + 
-   NDVI_score + I(NDVI_score^2)"
-)
-
-print("Model Formula:")
-print(model_formula)
-
-# Fit the model on full FET_single data
-refined_model_full <- glm(model_formula, 
-                          data = FET_single, 
-                          family = binomial(link = "logit"))
-
-# Display summary
-summary(refined_model_full)
+# Display all three plots with single legend at bottom
+linearity_plots$temperature_mean + linearity_plots$humidity_mean + linearity_plots$NDVI_score +
+  plot_layout(ncol = 3, guides = "collect") &
+  theme(legend.position = "bottom")
 ```
 
 # VIF diagnostic check
@@ -433,7 +489,7 @@ print(test_performance)
 
 ## AUC, ROC
 
-```{r}
+```{r fig.width=8, fig.height=4}
 # Get predictions on both train and test sets
 train_pred_prob <- predict(refined_model_train, newdata = train_data, type = "response")
 test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
@@ -490,7 +546,7 @@ print(paste("AUC:", round(auc_value, 4)))
 plot(roc_obj, 
      main = "ROC Curve - Test Set Predictions",
      xlab = "False Positive Rate",
-     ylab = "True Positive Rate",
+     ylab = "True Negative Rate",
      col = "steelblue",
      lwd = 2)
 legend("bottomright", 
