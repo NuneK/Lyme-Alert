@@ -71,31 +71,34 @@ FET_single <- FET_final %>%
 ```
 
 ```{r}
-FET_single <- FET_final %>%
-  filter(cluster %in% single_tick_clusters$cluster) %>%
+FET_single <- FET_single %>%
   mutate(
-    # month-day of collection, used to assign subseason
-    md = format(as.Date(collection_date, format = "%d/%m/%y"), "%m-%d"),
-    # eight subseasons: each season (equinox to solstice) split in half
-    # approximate cutoffs: Dec 21 / Mar 20 / Jun 21 / Sep 22 equinoxes and solstices
+    # collection_date is M/D/YY (month first); NA if it cannot be parsed
+    md = format(as.Date(collection_date, format = "%m/%d/%y"), "%m-%d"),
     subseason = case_when(
-      is.na(collection_date) ~ NA_character_,
+      is.na(md)                     ~ NA_character_,
       md >= "12-21" | md <= "02-04" ~ "early_winter",
-      md <= "03-19" ~ "late_winter",
-      md <= "05-05" ~ "early_spring",
-      md <= "06-20" ~ "late_spring",
-      md <= "08-06" ~ "early_summer",
-      md <= "09-21" ~ "late_summer",
-      md <= "11-06" ~ "early_autumn",
-      TRUE ~ "late_autumn"
+      md <= "03-19"                 ~ "late_winter",
+      md <= "05-05"                 ~ "early_spring",
+      md <= "06-20"                 ~ "late_spring",
+      md <= "08-06"                 ~ "early_summer",
+      md <= "09-21"                 ~ "late_summer",
+      md <= "11-06"                 ~ "early_autumn",
+      md <= "12-20"                 ~ "late_autumn",
+      TRUE                          ~ NA_character_
     ),
     subseason = factor(
       subseason,
       levels = c("early_spring", "late_spring", "early_summer", "late_summer",
                  "early_autumn", "late_autumn", "early_winter", "late_winter")
     )
-    ) %>%
+  ) %>%
   dplyr::select(-md)
+
+# checks
+sum(is.na(as.Date(FET_single$collection_date, format = "%m/%d/%y")))  # should be 0
+sum(is.na(FET_single$subseason))                                        # should be 0
+print(table(FET_single$subseason, useNA = "ifany"))
 ```
 
 ```{r}

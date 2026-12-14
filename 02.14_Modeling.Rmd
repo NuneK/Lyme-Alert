@@ -5,6 +5,8 @@ date: "2026-12-01"
 output: pdf_document
 ---
 
+Subseason instead of collection month.
+
 # libraries
 ```{r, warning = FALSE}
 pacman::p_load(
@@ -17,7 +19,8 @@ pacman::p_load(
   gtsummary,
   gridExtra,
   grid,
-  patchwork
+  patchwork,
+  ggplot2
 )
 ```
 
@@ -69,6 +72,42 @@ FET_single <- FET_final %>%
   filter(cluster %in% single_tick_clusters$cluster)
 ```
 
+#create subseason
+
+Eight subseasons, each one split in half based on solstices and equinoxes
+
+```{r}
+FET_single <- FET_single %>%
+  mutate(
+    # collection_date is M/D/YY (month first); NA if it cannot be parsed
+    md = format(as.Date(collection_date, format = "%m/%d/%y"), "%m-%d"),
+    subseason = case_when(
+      is.na(md)                     ~ NA_character_,
+      md >= "12-21" | md <= "02-04" ~ "early_winter",
+      md <= "03-19"                 ~ "late_winter",
+      md <= "05-05"                 ~ "early_spring",
+      md <= "06-20"                 ~ "late_spring",
+      md <= "08-06"                 ~ "early_summer",
+      md <= "09-21"                 ~ "late_summer",
+      md <= "11-06"                 ~ "early_autumn",
+      md <= "12-20"                 ~ "late_autumn",
+      TRUE                          ~ NA_character_
+    ),
+    subseason = factor(
+      subseason,
+      levels = c("early_spring", "late_spring", "early_summer", "late_summer",
+                 "early_autumn", "late_autumn", "early_winter", "late_winter")
+    )
+  ) %>%
+  dplyr::select(-md)
+
+# checks
+sum(is.na(as.Date(FET_single$collection_date, format = "%m/%d/%y")))  # should be 0
+sum(is.na(FET_single$subseason))                                        # should be 0
+print(table(FET_single$subseason, useNA = "ifany"))
+```
+
+
 # Coarsening coordinate and precipitation data
 
 ```{r}
@@ -88,305 +127,262 @@ FET_single$area <- cut(FET_single$latitude,
                        right = FALSE)
 FET_single$area <- as.factor(FET_single$area)
 
-# Coarsen and factorize collection_month
-FET_single$collection_month <- as.factor(FET_single$collection_month)
+# Coarsen and factorize subseason
+FET_single$subseason <- as.factor(FET_single$subseason)
 
 print("Data preparation complete")
 print(table(FET_single$area))
-print(table(FET_single$collection_month))
+print(table(FET_single$subseason))
 print(table(FET_single$precip_yn))
 ```
 
 # Univariable logistic regression with AIC
 
+This code fits one logistic regression for each candidate predictor on its own,
+records the key output for each, and saves the whole thing as a table. This is
+just screening predictors before the multivariable model, not selecting.
+
+Each predictor sees it's model's estimate, std. error, z value, and p value
+pulled out. 1st row is the intercept.
+
+Then we have OR, CI, and AIC for each one. 
+
 ```{r}
-# Updated list of predictors (using coarsened/factorized variables, no lat/long or individual precip variables)
+# Candidate predictors for the univariable screen
 predictors <- c(
-  "collection_month", "collection_year", "area",
+  "subseason", "collection_year", "area",
   "temperature_mean", "temperature_max", "temperature_min",
   "humidity_mean", "precip_yn", "NDVI_score"
 )
+```
 
-# Run univariable logistic regression for each predictor
-univariable_results <- data.frame(
-  Predictor = character(),
-  Coefficient = numeric(),
-  SE = numeric(),
-  Z_value = numeric(),
-  P_value = numeric(),
-  OR = numeric(),
-  CI_lower = numeric(),
-  CI_upper = numeric(),
-  AIC = numeric(),
-  stringsAsFactors = FALSE
-)
+
+```{r}
+# Make sure categorical predictors are factors
+FET_single$collection_year <- factor(FET_single$collection_year)
+FET_single$area            <- factor(FET_single$area)
+FET_single$subseason       <- factor(FET_single$subseason)
+FET_single$precip_yn       <- factor(FET_single$precip_yn)
+
+# Use one shared set of complete cases so AICs are comparable across predictors
+uni_data <- FET_single %>%
+  dplyr::select(was_it_positive, all_of(predictors)) %>%
+  drop_na()
+
+print(paste("Complete cases for univariable screen:", nrow(uni_data)))
+```
+
+OR and p value for the factor variables would just be one comparison, so to get
+the whole variable, judge each predictor as a whole with a likelihood-ratio test 
+against the null model, and keep AIC as the ranking criterion.
+
+```{r}
+null_model <- glm(was_it_positive ~ 1, data = uni_data, family = binomial(link = "logit"))
+
+univariable_results <- data.frame()
 
 for (pred in predictors) {
-  formula <- as.formula(paste("was_it_positive ~", pred))
-  model <- glm(formula, data = FET_single, family = binomial(link = "logit"))
+  model <- glm(as.formula(paste("was_it_positive ~", pred)),
+               data = uni_data, family = binomial(link = "logit"))
   
-  coef_table <- coef(summary(model))
-  # Get the second row (first row is intercept)
-  coef_row <- coef_table[2, ]
-  
-  or <- exp(coef_row[1])
-  ci_lower <- exp(coef_row[1] - 1.96 * coef_row[2])
-  ci_upper <- exp(coef_row[1] + 1.96 * coef_row[2])
+  lr <- anova(null_model, model, test = "Chisq")
   
   univariable_results <- rbind(univariable_results, data.frame(
     Predictor = pred,
-    Coefficient = round(coef_row[1], 4),
-    SE = round(coef_row[2], 4),
-    Z_value = round(coef_row[3], 4),
-    P_value = round(coef_row[4], 4),
-    OR = round(or, 4),
-    CI_lower = round(ci_lower, 4),
-    CI_upper = round(ci_upper, 4),
-    AIC = round(AIC(model), 4)
+    Df        = lr$Df[2],
+    LR_Chisq  = round(lr$Deviance[2], 3),
+    P_value   = round(lr$`Pr(>Chi)`[2], 4),
+    AIC       = round(AIC(model), 2),
+    N         = nobs(model)
   ))
 }
 
-#print("Univariable Logistic Regression Results (sorted by AIC):")
-#print(univariable_results[order(univariable_results$AIC), ])
-
-univariable_image <- univariable_results %>%
-  arrange(AIC) %>%
-  mutate(
-    `OR (95% CI)` = paste0(OR, " (", CI_lower, "–", CI_upper, ")"),
-    P_value = format(round(P_value, 4), nsmall = 4),
-    AIC = format(round(AIC, 2), nsmall = 2)
-  ) %>%
-  select(Predictor, `OR (95% CI)`, P_value, AIC)
-
-# Convert to table grob
-table_grob <- tableGrob(univariable_image, rows = NULL)
-
-# Save as image
-png(filename = "Univariable_Results.png", width = 800, height = 600, res = 100)
-grid.draw(table_grob)
-dev.off()
-
-print("Table saved as: Univariable_Results.png")
+univariable_results <- univariable_results %>% arrange(AIC)
+print(univariable_results)
 ```
 
-Looks like I'm just excluding collection_year based on this. I really want to
-include precipitation somehow, and area has to be included. Humidity might be
-something to exclude.
+Excluding precipitation and area (especially area) seems like a bad idea.
+Humidity might be okay to exclude.
 
-```{r}
-predictors_final <- c(
-  "collection_month", "area",
-  "temperature_mean", "temperature_max", "temperature_min",
-  "humidity_mean", "precip_yn", "NDVI_score"
-)
-```
+Based on this, I'll keep temperature_mean as the representative of the temp 
+variables because it has the lowest AIC
 
 # Assess linearity of continuous variables
 
 ```{r}
-# Continuous variables to assess for linearity
-continuous_vars <- c("temperature_mean", "temperature_max", "temperature_min", 
-                     "humidity_mean", "NDVI_score")
+# Continuous predictors that remain after the temperature choice
+lin_vars <- c("temperature_mean", "humidity_mean", "NDVI_score")
 
-# Create linearity plots
-par(mfrow = c(2, 3))
+# One shared set of complete cases for all linearity comparisons
+lin_data <- FET_single %>%
+  dplyr::select(was_it_positive, all_of(lin_vars)) %>%
+  drop_na()
 
-linearity_summary <- data.frame(
-  Variable = character(),
-  Linear_AIC = numeric(),
-  Quad_AIC = numeric(),
-  Delta_AIC = numeric(),
-  Recommendation = character(),
-  stringsAsFactors = FALSE
-)
+print(paste("Complete cases for linearity assessment:", nrow(lin_data)))
 
-for (var in continuous_vars) {
-  # Fit linear term
-  formula_linear <- as.formula(paste("was_it_positive ~", var))
-  model_linear <- glm(formula_linear, data = FET_single, family = binomial(link = "logit"))
+# Compare linear vs. linear + quadratic term for each variable
+linearity_results <- data.frame()
+
+for (var in lin_vars) {
+  m_lin  <- glm(as.formula(paste("was_it_positive ~", var)),
+                data = lin_data, family = binomial(link = "logit"))
+  m_quad <- glm(as.formula(paste("was_it_positive ~", var, "+ I(", var, "^2)")),
+                data = lin_data, family = binomial(link = "logit"))
   
-  # Fit quadratic term
-  formula_quad <- as.formula(paste("was_it_positive ~ poly(", var, ", 2)"))
-  model_quad <- glm(formula_quad, data = FET_single, family = binomial(link = "logit"))
+  # LR test for the quadratic term (1 df)
+  lr <- anova(m_lin, m_quad, test = "Chisq")
   
-  # Create prediction data frame with correct column name
-  x_range <- seq(min(FET_single[[var]], na.rm = TRUE), 
-                 max(FET_single[[var]], na.rm = TRUE), 
-                 length.out = 100)
+  # Row 3 of the coefficient table is the squared term
+  quad_row <- coef(summary(m_quad))[3, ]
   
-  newdata_df <- data.frame(x_range)
-  names(newdata_df) <- var
-  
-  pred_linear <- predict(model_linear, 
-                         newdata = newdata_df, 
-                         type = "response",
-                         se.fit = TRUE)
-  
-  # Determine recommendation based on AIC difference
-  linear_aic <- AIC(model_linear)
-  quad_aic <- AIC(model_quad)
-  delta_aic <- linear_aic - quad_aic
-  
-  if (delta_aic > 10) {
-    recommendation <- "QUADRATIC"
-  } else if (delta_aic > 5) {
-    recommendation <- "QUADRATIC (moderate)"
-  } else if (delta_aic > 2) {
-    recommendation <- "QUADRATIC (weak)"
-  } else if (delta_aic < -2) {
-    recommendation <- "LINEAR"
-  } else {
-    recommendation <- "LINEAR (either)"
-  }
-  
-  linearity_summary <- rbind(linearity_summary, data.frame(
-    Variable = var,
-    Linear_AIC = round(linear_aic, 2),
-    Quad_AIC = round(quad_aic, 2),
-    Delta_AIC = round(delta_aic, 2),
-    Recommendation = recommendation,
-    stringsAsFactors = FALSE
+  linearity_results <- rbind(linearity_results, data.frame(
+    Variable      = var,
+    Linear_AIC    = round(AIC(m_lin), 2),
+    Quad_AIC      = round(AIC(m_quad), 2),
+    Quad_LR_Chisq = round(lr$Deviance[2], 3),
+    Quad_P        = signif(lr$`Pr(>Chi)`[2], 3),
+    Quad_coef     = signif(quad_row[1], 3)
   ))
+}
+
+print(linearity_results)
+```
+
+Plot describing linearity
+
+```{r}
+par(mfrow = c(1, 3))
+
+for (var in lin_vars) {
+  m_lin  <- glm(as.formula(paste("was_it_positive ~", var)),
+                data = lin_data, family = binomial(link = "logit"))
+  m_quad <- glm(as.formula(paste("was_it_positive ~", var, "+ I(", var, "^2)")),
+                data = lin_data, family = binomial(link = "logit"))
   
-  plot(FET_single[[var]], FET_single$was_it_positive, 
-       main = paste(var, "\nLinear AIC:", round(linear_aic, 1), 
-                    "| Quad AIC:", round(quad_aic, 1)),
-       xlab = var, ylab = "P(Lyme+)",
-       col = rgb(0, 0, 0, 0.1), pch = 16,
-       ylim = c(-0.1, 1.1))
+  # Grid of values for drawing the fitted curves
+  x_grid <- seq(min(lin_data[[var]]), max(lin_data[[var]]), length.out = 100)
+  nd     <- setNames(data.frame(x_grid), var)
   
-  lines(x_range, pred_linear$fit, col = "blue", lwd = 2, label = "Linear")
-  lines(x_range, pred_linear$fit + 1.96 * pred_linear$se.fit, col = "blue", lty = 2)
-  lines(x_range, pred_linear$fit - 1.96 * pred_linear$se.fit, col = "blue", lty = 2)
+  p_lin  <- predict(m_lin,  newdata = nd, type = "response")
+  p_quad <- predict(m_quad, newdata = nd, type = "response")
+  
+  # Decile bins: observed proportion positive vs. mean predictor value
+  breaks <- unique(quantile(lin_data[[var]], probs = seq(0, 1, 0.1)))
+  bins   <- cut(lin_data[[var]], breaks = breaks, include.lowest = TRUE)
+  obs    <- tapply(lin_data$was_it_positive, bins, mean)
+  mids   <- tapply(lin_data[[var]], bins, mean)
+  
+  plot(mids, obs, pch = 16, col = "grey30",
+       main = var, xlab = var, ylab = "P(Lyme positive)",
+       ylim = c(0, 1))
+  lines(x_grid, p_lin,  col = "blue", lwd = 2, lty = 2)
+  lines(x_grid, p_quad, col = "red",  lwd = 2)
+  legend("topright", legend = c("Linear", "Quadratic"),
+         col = c("blue", "red"), lty = c(2, 1), lwd = 2, bty = "n", cex = 0.8)
 }
 
 par(mfrow = c(1, 1))
-
-print("Linearity Assessment Summary:")
-print(linearity_summary)
-
-print("\nInterpretation:")
-print("Delta AIC = Linear AIC - Quad AIC")
-print("Positive delta = quadratic is better (lower AIC)")
-print("Negative delta = linear is better (lower AIC)")
 ```
 
-Temperature mean has the lowest AIC of the temperature variables, I'll keep that
-one.
 
 Final predictor set for model formula:
-- collection_month + area + temperature_mean + I(temperature_mean^2) + 
+- subseason + area + temperature_mean + I(temperature_mean^2) + 
 humidity_mean + I(humidity_mean^2) + precip_yn + NDVI_score + I(NDVI_score^2)
 
-# Model formula and fit on the full FET_single
+# Model formula and fit on the training set (80%)
+
+This is just being fit on the full data for now, to get the best idea of what
+the data says in terms of coefficients, VIFs, LRTs, and linearity of logit
+for describing what model the data lets us make. The train model will only
+represent what 80% of the data gives us, but should be similar.
 
 ```{r}
-# Set collection_month = 5 as the reference category (most observations)
-FET_single$collection_month <- relevel(FET_single$collection_month, ref = "5")
+# Train/test split (moved up so the model is fit on the training data only)
+set.seed(1213)
 
-# Build model formula with:
-# - Categorical variables (kept whole): collection_month, area, precip_yn
-# - Continuous variables with quadratic terms: temperature_mean, humidity_mean, NDVI_score
-# - area is forced in as biologically significant
+train_idx  <- sample(1:nrow(FET_single), size = round(0.8 * nrow(FET_single)), replace = FALSE)
+train_data <- FET_single[train_idx, ]
+test_data  <- FET_single[-train_idx, ]
 
+print(paste("Training set size:", nrow(train_data)))
+print(paste("Test set size:", nrow(test_data)))
+
+# Reference subseason = the most common subseason in the TRAINING data
+ref_subseason <- names(which.max(table(train_data$subseason)))
+train_data$subseason <- relevel(train_data$subseason, ref = ref_subseason)
+test_data$subseason  <- relevel(test_data$subseason,  ref = ref_subseason)
+print(paste("Reference subseason:", ref_subseason))
+
+# Model terms, defined once
+# - Categorical terms enter as factors
+# - Continuous terms enter as linear plus squared (raw values)
+cat_terms  <- c("area", "subseason", "precip_yn")
+cont_terms <- c("temperature_mean", "humidity_mean", "NDVI_score")
+quad_terms <- paste0("I(", cont_terms, "^2)")
+
+model_terms   <- c(cat_terms, cont_terms, quad_terms)
 model_formula <- as.formula(
-  "was_it_positive ~ area + collection_month + 
-   temperature_mean + I(temperature_mean^2) + 
-   humidity_mean + I(humidity_mean^2) + 
-   precip_yn + 
-   NDVI_score + I(NDVI_score^2)"
+  paste("was_it_positive ~", paste(model_terms, collapse = " + "))
 )
 
 print("Model Formula:")
 print(model_formula)
 
-# Fit the model on full FET_single data
-refined_model_full <- glm(model_formula, 
-                          data = FET_single, 
-                          family = binomial(link = "logit"))
+# Check for rows that glm() would drop silently (should be 0)
+sum(!complete.cases(train_data[, c("was_it_positive", cat_terms, cont_terms)]))
+
+# Fit the model on the 80% training data only
+refined_model_train <- glm(model_formula,
+                           data = train_data,
+                           family = binomial(link = "logit"))
 
 # Display summary
-summary(refined_model_full)
+summary(refined_model_train)
 ```
 
 # Assessing linearity of the logit
 
 ```{r}
-# Create logit column from the fitted model predictions
-FET_single$logit <- predict(refined_model_full, type = "link")
+# Logit (linear predictor) and predicted probabilities, training data only
+train_data$logit <- predict(refined_model_train, type = "link")
+p_hat <- fitted(refined_model_train)
 
-# Continuous variables to assess
-continuous_vars <- c("temperature_mean", "humidity_mean", "NDVI_score")
+# Working residuals for logistic regression
+work_resid <- (train_data$was_it_positive - p_hat) / (p_hat * (1 - p_hat))
 
-# Create plots for each variable
-linearity_plots <- list()
+coefs <- coef(refined_model_train)
 
-for (var in continuous_vars) {
-  p <- ggplot(FET_single, aes(x = !!sym(var), y = logit)) +
-    geom_point(alpha = 0.3, size = 1) +
-    geom_smooth(aes(color = "LOWESS smooth"), 
-                method = "loess", linetype = "dashed", se = FALSE, linewidth = 1) +
-    geom_smooth(aes(color = "Linear Fit"), 
-                method = "lm", linetype = "longdash", se = FALSE, linewidth = 1) +
-    labs(
-      x = var,
-      y = "Logit(Lyme Positivity)",
-      title = paste("Linearity of the Logit:", var),
-      color = "Model"
-    ) +
-    theme_minimal() +
-    theme(plot.title = element_text(hjust = 0.5))
-  
-  linearity_plots[[var]] <- p
+par(mfrow = c(1, 3))
+
+for (v in cont_terms) {
+  b_lin  <- coefs[v]
+  b_quad <- coefs[paste0("I(", v, "^2)")]
+  x      <- train_data[[v]]
+
+  # Partial residual: the variable's fitted component plus working residuals
+  component <- b_lin * x + b_quad * x^2
+  partial_r <- component + work_resid
+
+  plot(x, partial_r, pch = 16, col = rgb(0, 0, 0, 0.2),
+       main = v, xlab = v, ylab = "Partial residual (logit scale)")
+
+  # Smoother through the partial residuals (what the data suggest)
+  lines(lowess(x, partial_r), col = "red", lwd = 2)
+
+  # Fitted linear + quadratic component (what the model assumes)
+  x_grid <- seq(min(x), max(x), length.out = 200)
+  lines(x_grid, b_lin * x_grid + b_quad * x_grid^2,
+        col = "blue", lwd = 2, lty = 2)
 }
 
-# Display plots
-linearity_plots$temperature_mean
-linearity_plots$humidity_mean
-linearity_plots$NDVI_score
-```
-
-display that all together
-```{r fig.width=12, fig.height=5}
-# Create logit column from the fitted model predictions
-FET_single$logit <- predict(refined_model_full, type = "link")
-
-# Continuous variables to assess
-continuous_vars <- c("temperature_mean", "humidity_mean", "NDVI_score")
-
-# Create plots for each variable
-linearity_plots <- list()
-
-for (var in continuous_vars) {
-  p <- ggplot(FET_single, aes(x = !!sym(var), y = logit)) +
-    geom_point(alpha = 0.3, size = 1) +
-    geom_smooth(aes(color = "LOWESS smooth"), 
-                method = "loess", linetype = "dashed", se = FALSE, linewidth = 1) +
-    geom_smooth(aes(color = "Linear Fit"), 
-                method = "lm", linetype = "longdash", se = FALSE, linewidth = 1) +
-    labs(
-      x = var,
-      y = "Logit(Lyme Positivity)",
-      title = paste(var),
-      color = "Model"
-    ) +
-    theme_minimal() +
-    theme(plot.title = element_text(hjust = 0.5))
-  
-  linearity_plots[[var]] <- p
-}
-
-# Display all three plots with single legend at bottom
-linearity_plots$temperature_mean + linearity_plots$humidity_mean + linearity_plots$NDVI_score +
-  plot_layout(ncol = 3, guides = "collect") &
-  theme(legend.position = "bottom")
+par(mfrow = c(1, 1))
 ```
 
 # VIF diagnostic check
 
 ```{r}
-# Calculate VIF for the fitted model
-vif_results <- vif(refined_model_full)
+# Calculate VIF for the training model
+vif_results <- vif(refined_model_train)
 
 print("Variance Inflation Factors:")
 print(vif_results)
@@ -416,33 +412,186 @@ print("VIF > 10: Problematic multicollinearity")
 Not surprising to see colinearity between the quadratic terms and their linear
 versions. Humidity is borderline concerning, again might want to exclude.
 
-
-
-# Train/Test
+# LRTs for model refinement
 
 ```{r}
-set.seed(1201)
+full_train <- refined_model_train
 
-# Create 80/20 split
-train_idx <- sample(1:nrow(FET_single), size = round(0.8 * nrow(FET_single)), replace = FALSE)
-train_data <- FET_single[train_idx, ]
-test_data <- FET_single[-train_idx, ]
+# Terms to drop, one block at a time
+drop_sets <- list(
+  subseason   = "subseason",
+  area        = "area",
+  precip_yn   = "precip_yn",
+  temperature = c("temperature_mean", "I(temperature_mean^2)"),
+  humidity    = c("humidity_mean", "I(humidity_mean^2)"),
+  NDVI        = c("NDVI_score", "I(NDVI_score^2)")
+)
 
-print(paste("Training set size:", nrow(train_data)))
-print(paste("Test set size:", nrow(test_data)))
+joint_lrt <- lapply(names(drop_sets), function(nm) {
+  reduced_terms <- setdiff(model_terms, drop_sets[[nm]])
+  reduced <- glm(
+    as.formula(paste("was_it_positive ~", paste(reduced_terms, collapse = " + "))),
+    data = train_data,
+    family = binomial(link = "logit")
+  )
+  a <- anova(reduced, full_train, test = "Chisq")
+  data.frame(
+    Term     = nm,
+    df       = a$Df[2],
+    LR_Chisq = round(a$Deviance[2], 3),
+    P_value  = format(a$`Pr(>Chi)`[2], scientific = FALSE, digits = 3)
+  )
+})
+
+joint_lrt_table <- do.call(rbind, joint_lrt)
+print(joint_lrt_table)
 ```
 
-## Refit model on training data only
+# Forest Plot
+
+The quadratic terms are left out because a linear and squared pair has no single 
+odds ratio. The continuous effects can be shown separately, as described below.
 
 ```{r}
-refined_model_train <- glm(model_formula, 
-                           data = train_data, 
-                           family = binomial(link = "logit"))
+b <- coef(refined_model_train)
+V <- vcov(refined_model_train)
 
-summary(refined_model_train)
+# Reference subseason is the first factor level after relevel()
+ref <- levels(train_data$subseason)[1]
+
+# OR and Wald 95% CI for a linear combination of coefficients
+# cvec gives the weight on each named coefficient
+or_row <- function(group, level, coef_names, cvec) {
+  est <- sum(cvec * b[coef_names])
+  se  <- sqrt(as.numeric(t(cvec) %*% V[coef_names, coef_names] %*% cvec))
+  data.frame(
+    group  = group,
+    level  = level,
+    OR     = exp(est),
+    OR_lo  = exp(est - 1.96 * se),
+    OR_hi  = exp(est + 1.96 * se),
+    stringsAsFactors = FALSE
+  )
+}
+
+rows <- list()
+
+# Subseason: each level vs. the reference subseason
+sub_levels <- setdiff(levels(train_data$subseason), ref)
+for (lv in sub_levels) {
+  rows[[length(rows) + 1]] <- or_row(
+    group = paste0("Subseason (ref: ", gsub("_", " ", ref), ")"),
+    level = gsub("_", " ", lv),
+    coef_names = paste0("subseason", lv),
+    cvec = 1
+  )
+}
+
+# Area: vs. area 0
+rows[[length(rows) + 1]] <- or_row("Area (ref: 0)", "Area 1 vs 0", "area1", 1)
+rows[[length(rows) + 1]] <- or_row("Area (ref: 0)", "Area 2 vs 0", "area2", 1)
+
+# Precipitation: vs. no precipitation
+rows[[length(rows) + 1]] <- or_row("Precipitation (ref: none)",
+                                   "Any precipitation vs none",
+                                   "precip_yn1", 1)
+
+# Continuous terms: 25th and 75th percentile vs. median, using both
+# the linear and squared coefficients
+cont <- list(
+  list(var = "temperature_mean", group = "Temperature (°C)", dig = 1),
+  list(var = "humidity_mean",    group = "Humidity (%)",     dig = 1),
+  list(var = "NDVI_score",       group = "NDVI score",       dig = 2)
+)
+
+for (cc in cont) {
+  v   <- cc$var
+  qs  <- quantile(train_data[[v]], c(0.25, 0.5, 0.75))
+  x0  <- qs[2]
+  nm  <- c(v, paste0("I(", v, "^2)"))
+  
+  for (k in c(1, 3)) {
+    x1  <- qs[k]
+    pct <- if (k == 1) "25th" else "75th"
+    # Change in log-odds = b1*(x1 - x0) + b2*(x1^2 - x0^2)
+    cvec <- c(x1 - x0, x1^2 - x0^2)
+    rows[[length(rows) + 1]] <- or_row(
+      group = cc$group,
+      level = paste0(pct, " pct (", round(x1, cc$dig), ") vs median (",
+                     round(x0, cc$dig), ")"),
+      coef_names = nm,
+      cvec = cvec
+    )
+  }
+}
+
+forest_all <- do.call(rbind, rows)
+
+# Keep the order of groups and levels as they were built
+forest_all$group <- factor(forest_all$group, levels = unique(forest_all$group))
+forest_all$level <- factor(forest_all$level, levels = rev(unique(forest_all$level)))
+
+forest_plot <- ggplot(forest_all, aes(x = OR, y = level)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+  geom_pointrange(aes(xmin = OR_lo, xmax = OR_hi), size = 0.4) +
+  scale_x_log10(breaks = c(0.25, 0.5, 1, 2, 4, 8)) +
+  facet_grid(group ~ ., scales = "free_y", space = "free_y", switch = "y") +
+  labs(
+    title   = "Adjusted odds ratios for Lyme positivity",
+    x       = "Adjusted odds ratio (log scale, 95% Wald CI)",
+    y       = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title        = element_text(hjust = 0.5, face = "bold"),
+    strip.placement   = "outside",
+    strip.text.y.left = element_text(angle = 0, hjust = 1, face = "bold"),
+    panel.spacing     = unit(0.6, "lines")
+  )
+
+print(forest_plot)
+
+ggsave("Forest_Plot_Adjusted_OR.png", forest_plot, width = 9, height = 8, dpi = 300)
+
+# Table of the same estimates for the write-up
+forest_table <- forest_all %>%
+  transmute(
+    Variable = as.character(group),
+    Contrast = as.character(level),
+    OR       = round(OR, 2),
+    `95% CI` = paste0(round(OR_lo, 2), "–", round(OR_hi, 2))
+  )
+print(forest_table)
 ```
 
-## Predict the test set
+Continuous terms show the odds ratio at the 25th and 75th percentile relative 
+to the median, including the linear and squared terms. 
+
+Subseason and area use the same reference levels as the model. A reference line 
+at OR = 1 marks no difference.
+
+The continuous contrasts are not per-unit effects. Each one is the odds ratio 
+for moving from the median to the 25th or 75th percentile, so the quadratic 
+curvature is included. The table prints the exact percentile values in the 
+labels.
+
+Area 2 has a very wide CI. This reflects sparse data in that swath, so check 
+the cross-tabulation before reporting it.
+
+# !!! MODEL NOW SET !!!
+
+# Predict the test set
+
+```{r}
+# Predicted probabilities for the 20% test set, from the training fit
+test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
+y_test <- test_data$was_it_positive
+
+print(paste("Test set size:", length(y_test)))
+print(paste("Observed positivity in test set:", round(mean(y_test), 3)))
+print(paste("Mean predicted probability in test set:", round(mean(test_pred_prob), 3)))
+```
+
 
 ```{r}
 # these are probabilities of testing positive, remember
@@ -452,255 +601,189 @@ test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "resp
 ## Sens, Spec, Acc
 
 ```{r}
-# Try different thresholds
+# Thresholds are fixed in advance and all reported (no test-set tuning)
 thresholds <- seq(0.1, 0.9, by = 0.1)
+y_test     <- test_data$was_it_positive
 
-test_performance <- data.frame(
-  Threshold = numeric(),
-  Sensitivity = numeric(),
-  Specificity = numeric(),
-  Accuracy = numeric(),
-  stringsAsFactors = FALSE
-)
+test_performance <- do.call(rbind, lapply(thresholds, function(thresh) {
+  pred_class <- as.integer(test_pred_prob >= thresh)
 
-for (thresh in thresholds) {
-  pred_class <- ifelse(test_pred_prob >= thresh, 1, 0)
-  
-  tp <- sum(pred_class == 1 & test_data$was_it_positive == 1)
-  fn <- sum(pred_class == 0 & test_data$was_it_positive == 1)
-  tn <- sum(pred_class == 0 & test_data$was_it_positive == 0)
-  fp <- sum(pred_class == 1 & test_data$was_it_positive == 0)
-  
-  sensitivity <- tp / (tp + fn)
-  specificity <- tn / (tn + fp)
-  accuracy <- (tp + tn) / (tp + fn + tn + fp)
-  
-  test_performance <- rbind(test_performance, data.frame(
-    Threshold = thresh,
-    Sensitivity = round(sensitivity, 4),
-    Specificity = round(specificity, 4),
-    Accuracy = round(accuracy, 4)
-  ))
-}
+  tp <- sum(pred_class == 1 & y_test == 1)
+  fn <- sum(pred_class == 0 & y_test == 1)
+  tn <- sum(pred_class == 0 & y_test == 0)
+  fp <- sum(pred_class == 1 & y_test == 0)
 
-print("Test Set Performance Across Thresholds:")
+  data.frame(
+    Threshold   = thresh,
+    Sensitivity = round(tp / (tp + fn), 4),
+    Specificity = round(tn / (tn + fp), 4),
+    Accuracy    = round((tp + tn) / (tp + tn + fp + fn), 4)
+  )
+}))
+
+print("Test Set Performance Across Thresholds (refined_modelå_train, n = 819):")
 print(test_performance)
 ```
 
 ## AUC, ROC
 
 ```{r fig.width=8, fig.height=4}
-# Get predictions on both train and test sets
+# Predictions from the final training fit
 train_pred_prob <- predict(refined_model_train, newdata = train_data, type = "response")
-test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
+# test_pred_prob comes from the Step 1 chunk (refined_model_train, test_data)
 
-# Calculate ROC curves and AUC
-roc_train <- roc(train_data$was_it_positive, train_pred_prob)
-roc_test <- roc(test_data$was_it_positive, test_pred_prob)
+y_train <- train_data$was_it_positive
+y_test  <- test_data$was_it_positive
+
+# ROC objects and AUCs
+roc_train <- roc(y_train, train_pred_prob)
+roc_test  <- roc(y_test,  test_pred_prob)
 
 auc_train <- auc(roc_train)
-auc_test <- auc(roc_test)
+auc_test  <- auc(roc_test)
 
-print(paste("Training Set AUC:", round(auc_train, 4)))
-print(paste("Test Set AUC:", round(auc_test, 4)))
+# DeLong 95% CIs
+ci_train <- ci.auc(roc_train)
+ci_test  <- ci.auc(roc_test)
 
-# Plot side by side
+print(paste("Training Set AUC:", round(auc_train, 3),
+            "(95% CI:", round(ci_train[1], 3), "to", round(ci_train[3], 3), ")"))
+print(paste("Test Set AUC:", round(auc_test, 3),
+            "(95% CI:", round(ci_test[1], 3), "to", round(ci_test[3], 3), ")"))
+
+# Plot side by side (default pROC axes: specificity and sensitivity)
 par(mfrow = c(1, 2))
 
-# Training set ROC
-plot(roc_train, 
+plot(roc_train,
      main = "Training Set ROC Curve",
-     xlab = "False Positive Rate",
-     ylab = "True Positive Rate",
-     col = "steelblue",
-     lwd = 2)
-legend("bottomright", 
-       legend = paste("AUC =", round(auc_train, 4)),
-       bty = "n",
-       cex = 1.2)
+     col  = "steelblue", lwd = 2)
+legend("bottomright",
+       legend = paste("AUC =", round(auc_train, 3)),
+       bty = "n", cex = 1.2)
 
-# Test set ROC
-plot(roc_test, 
+plot(roc_test,
      main = "Test Set ROC Curve",
-     xlab = "False Positive Rate",
-     ylab = "True Positive Rate",
-     col = "coral",
-     lwd = 2)
-legend("bottomright", 
-       legend = paste("AUC =", round(auc_test, 4)),
-       bty = "n",
-       cex = 1.2)
+     col  = "coral", lwd = 2)
+legend("bottomright",
+       legend = paste("AUC =", round(auc_test, 3)),
+       bty = "n", cex = 1.2)
 
 par(mfrow = c(1, 1))
-```
-
-
-```{r}
-# Calculate ROC curve and AUC
-roc_obj <- roc(test_data$was_it_positive, test_pred_prob)
-auc_value <- auc(roc_obj)
-
-print(paste("AUC:", round(auc_value, 4)))
-
-# Plot ROC curve
-plot(roc_obj, 
-     main = "ROC Curve - Test Set Predictions",
-     xlab = "False Positive Rate",
-     ylab = "True Negative Rate",
-     col = "steelblue",
-     lwd = 2)
-legend("bottomright", 
-       legend = paste("AUC =", round(auc_value, 4)),
-       bty = "n",
-       cex = 1.2)
 ```
 
 ## H-L GOF test
 
 ```{r}
-# Hosmer-Lemeshow test on test set predictions
-hl_test <- hoslem.test(test_data$was_it_positive, test_pred_prob)
+# Hosmer-Lemeshow test on test set predictions (final training model)
+# g = 10 is fixed in advance; do not vary it to find a result
+y_test <- test_data$was_it_positive
 
+hl_test <- hoslem.test(y_test, test_pred_prob, g = 10)
 print(hl_test)
 
-# Interpretation
+# Decile-level observed vs. expected counts, for the write-up
+calib_test <- data.frame(y = y_test, p = test_pred_prob) %>%
+  mutate(decile = ntile(p, 10)) %>%
+  group_by(decile) %>%
+  summarise(
+    n         = n(),
+    observed  = sum(y),
+    expected  = round(sum(p), 2),
+    obs_rate  = round(mean(y), 3),
+    pred_rate = round(mean(p), 3),
+    .groups   = "drop"
+  )
+print(calib_test)
+
+# Interpretation (p-value reported as is; no threshold-based wording)
 if (hl_test$p.value > 0.05) {
-  print("Good model fit (p > 0.05) - model predictions well-calibrated")
+  print("No evidence of miscalibration on the test set (H-L p > 0.05)")
 } else {
-  print("Poor model fit (p < 0.05) - model may not be well-calibrated")
+  print("Evidence of miscalibration on the test set (H-L p < 0.05)")
 }
 ```
-# LRTs for model refinement
+
 
 ```{r}
-# Full model (already fitted)
-# refined_model_full
+# Calibration plot: observed vs. predicted risk by decile
+# Predictions come from the final training fit (refined_model_train)
+# test_pred_prob comes from the Step 1 chunk
 
-# Test 1: Remove NDVI variables (both non-significant)
-model_no_ndvi <- glm(
-  was_it_positive ~ area + collection_month + 
-    temperature_mean + I(temperature_mean^2) + 
-    humidity_mean + I(humidity_mean^2) + 
-    precip_yn,
-  data = FET_single,
-  family = binomial(link = "logit")
-)
+train_pred_prob <- predict(refined_model_train, newdata = train_data, type = "response")
 
-lrt_ndvi <- anova(model_no_ndvi, refined_model_full, test = "Chisq")
-print("LRT: Full Model vs. Model without NDVI")
-print(lrt_ndvi)
+y_train <- train_data$was_it_positive
+y_test  <- test_data$was_it_positive
 
-# Test 2: Remove temperature variables (marginal significance)
-model_no_temp <- glm(
-  was_it_positive ~ area + collection_month + 
-    humidity_mean + I(humidity_mean^2) + 
-    precip_yn + 
-    NDVI_score + I(NDVI_score^2),
-  data = FET_single,
-  family = binomial(link = "logit")
-)
-
-lrt_temp <- anova(model_no_temp, refined_model_full, test = "Chisq")
-print("\nLRT: Full Model vs. Model without Temperature")
-print(lrt_temp)
-
-# Test 3: Remove precipitation (non-significant)
-model_no_precip <- glm(
-  was_it_positive ~ area + collection_month + 
-    temperature_mean + I(temperature_mean^2) + 
-    humidity_mean + I(humidity_mean^2) + 
-    NDVI_score + I(NDVI_score^2),
-  data = FET_single,
-  family = binomial(link = "logit")
-)
-
-lrt_precip <- anova(model_no_precip, refined_model_full, test = "Chisq")
-print("\nLRT: Full Model vs. Model without Precip_yn")
-print(lrt_precip)
-
-# Test 4: Remove area (non-significant, but biologically relevant)
-model_no_area <- glm(
-  was_it_positive ~ collection_month + 
-    temperature_mean + I(temperature_mean^2) + 
-    humidity_mean + I(humidity_mean^2) + 
-    precip_yn + 
-    NDVI_score + I(NDVI_score^2),
-  data = FET_single,
-  family = binomial(link = "logit")
-)
-
-lrt_area <- anova(model_no_area, refined_model_full, test = "Chisq")
-print("\nLRT: Full Model vs. Model without Area")
-print(lrt_area)
-```
-
-```{r}
-# Function to create calibration data
+# Decile summaries, matching the Hosmer-Lemeshow grouping (g = 10)
 create_calibration_data <- function(actual, predicted, n_bins = 10) {
-  # Create decile bins based on predicted probability
-  df <- data.frame(actual = actual, predicted = predicted)
-  df$bin <- ntile(df$predicted, n_bins)
-  
-  # Calculate observed probability and mean predicted probability for each bin
-  calibration <- df %>%
+  data.frame(actual = actual, predicted = predicted) %>%
+    mutate(bin = ntile(predicted, n_bins)) %>%
     group_by(bin) %>%
-    summarize(
+    summarise(
       predicted_prob = mean(predicted),
-      observed_prob = mean(actual),
-      n = n(),
+      observed_prob  = mean(actual),
+      n              = n(),
       .groups = "drop"
     )
-  
-  return(calibration)
 }
 
-# Get predictions on both train and test sets
-train_pred_prob <- predict(refined_model_train, newdata = train_data, type = "response")
-test_pred_prob <- predict(refined_model_train, newdata = test_data, type = "response")
+calib_data <- bind_rows(
+  create_calibration_data(y_train, train_pred_prob) %>%
+    mutate(set = "Training Set (n = 3,276)"),
+  create_calibration_data(y_test, test_pred_prob) %>%
+    mutate(set = "Test Set (n = 819)")
+)
 
-# Create calibration data
-train_calib <- create_calibration_data(train_data$was_it_positive, train_pred_prob)
-train_calib$set <- "Training Set"
+# Shared square axis limits, set from the data rather than fixed at 0 to 1
+axis_max <- ceiling(max(calib_data$predicted_prob, calib_data$observed_prob) * 10) / 10
+axis_lim <- c(0, axis_max)
 
-test_calib <- create_calibration_data(test_data$was_it_positive, test_pred_prob)
-test_calib$set <- "Test Set"
-
-# Combine for plotting
-calib_data <- rbind(train_calib, test_calib)
-
-# Create side-by-side calibration plots
 calibration_plot <- ggplot(calib_data, aes(x = predicted_prob, y = observed_prob)) +
-  geom_point(size = 3, aes(color = set)) +
-  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "gray", linewidth = 1) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey50") +
+  geom_point(aes(color = set), size = 3) +
   facet_wrap(~set) +
-  xlim(0, 1) +
-  ylim(0, 1) +
+  scale_x_continuous(limits = axis_lim) +
+  scale_y_continuous(limits = axis_lim) +
+  coord_fixed() +
   labs(
-    title = "Model Calibration: Predicted vs. Observed Lyme Positivity",
-    x = "Mean Predicted Probability",
-    y = "Observed Probability",
-    color = "Data Set"
+    title = "Calibration of the Final Model: Predicted vs. Observed Lyme Positivity",
+    subtitle = "Points are deciles of predicted risk; labels show the number of ticks per decile",
+    x = "Mean predicted probability",
+    y = "Observed proportion positive",
+    color = "Data set"
   ) +
   theme_minimal() +
   theme(
-    legend.position = "bottom",
-    plot.title = element_text(hjust = 0.5, face = "bold")
-  ) +
-  coord_fixed()
+    legend.position = "none",
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
 
 print(calibration_plot)
 ```
 
-# Tables
+# Table 1
 
 Descriptive table
 
 ```{r}
+# Overall-column lookup: count and share of each level, within each variable
+overall_lookup <- bind_rows(lapply(c("subseason", "area", "precip_yn"), function(v) {
+  FET_single %>%
+    count(level = as.character(.data[[v]]), name = "n_level") %>%
+    mutate(
+      variable = v,
+      overall_stat = paste0(n_level, " (", gtsummary::style_percent(n_level / sum(n_level),
+                                                                    symbol = TRUE), ")")
+    ) %>%
+    select(variable, level, overall_stat)
+}))
+
 # Create Table 1: Summary of Lyme positivity status by covariate
 table1 <- FET_single %>%
   select(
     was_it_positive,
-    collection_month,
+    subseason,
     area,
     temperature_mean,
     humidity_mean,
@@ -708,9 +791,7 @@ table1 <- FET_single %>%
     NDVI_score
   ) %>%
   mutate(
-    # Reorder collection_month to chronological order (1-12)
-    collection_month = factor(collection_month, levels = as.character(1:12)),
-    was_it_positive = factor(was_it_positive, 
+    was_it_positive = factor(was_it_positive,
                              levels = c(0, 1),
                              labels = c("Negative", "Positive"))
   ) %>%
@@ -718,7 +799,7 @@ table1 <- FET_single %>%
     by = was_it_positive,
     missing = "no",
     label = list(
-      collection_month ~ "Collection Month",
+      subseason ~ "Subseason",
       area ~ "Area (Latitude Swath)",
       temperature_mean ~ "Temperature Mean (°C)",
       humidity_mean ~ "Humidity Mean (%)",
@@ -726,7 +807,7 @@ table1 <- FET_single %>%
       NDVI_score ~ "NDVI Score"
     ),
     type = list(
-      collection_month ~ "categorical",
+      subseason ~ "categorical",
       area ~ "categorical",
       precip_yn ~ "categorical",
       temperature_mean ~ "continuous",
@@ -737,9 +818,15 @@ table1 <- FET_single %>%
       all_continuous() ~ "{mean} ({sd})",
       all_categorical() ~ "{n} ({p}%)"
     ),
-    percent = "row"
+    percent = "row"   # Negative + Positive = 100% within each level
   ) %>%
   add_overall(last = TRUE) %>%
+  # Replace the Overall column for categorical levels so each section sums to 100%
+  modify_table_body(~ .x %>%
+    left_join(overall_lookup, by = c("variable" = "variable", "label" = "level")) %>%
+    mutate(stat_0 = if_else(!is.na(overall_stat), overall_stat, stat_0)) %>%
+    select(-overall_stat)
+  ) %>%
   modify_header(label ~ "**Covariate**") %>%
   modify_spanning_header(c("stat_1", "stat_2") ~ "**Lyme Status**")
 
@@ -750,39 +837,3 @@ table1 %>%
   as_flex_table() %>%
   flextable::save_as_docx(path = "Table1_Covariates.docx")
 ```
-
-Univariable models table
-
-```{r}
-# Format univariable results for display
-univariable_table <- univariable_results %>%
-  # Create OR (95% CI) column
-  mutate(
-    `OR (95% CI)` = paste0(
-      format(round(OR, 3), nsmall = 3), 
-      " (", 
-      format(round(CI_lower, 3), nsmall = 3), 
-      "–", 
-      format(round(CI_upper, 3), nsmall = 3), 
-      ")"
-    ),
-    `P-value` = format(round(P_value, 4), nsmall = 4),
-    AIC = format(round(AIC, 2), nsmall = 2)
-  ) %>%
-  # Select and reorder columns for display
-  select(
-    Predictor,
-    `OR (95% CI)`,
-    `P-value`,
-    AIC
-  ) %>%
-  # Sort by AIC
-  arrange(as.numeric(AIC))
-
-print("Table X. Univariable Logistic Regression Results for Lyme Positivity")
-print(univariable_table)
-
-# Save as CSV for Excel formatting
-write.csv(univariable_table, "Univariable_Results.csv", row.names = FALSE)
-```
-
